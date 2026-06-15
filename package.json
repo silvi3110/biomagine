@@ -1,0 +1,25 @@
+{
+  "name": "bioimage-gestion",
+  "version": "1.0.0",
+  "description": "Herramienta PWA para la gestión del equipamiento médico de imagenología",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node server/index.js",
+    "icons": "node scripts/generate-icons.js"
+  },
+  "keywords": [
+    "biomedicina",
+    "imagenologia",
+    "pwa",
+    "hospital"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

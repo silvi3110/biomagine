@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="BioImage Gestión - Herramienta PWA para gestión de equipamiento médico de imagenología">
+  <meta name="theme-color" content="#14b8a6">
+  <title>BioImage Gestión</title>
+
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <div class="logo">
+        <span class="logo-icon" data-icon="scan" data-icon-size="28"></span>
+        <div>
+          <h1 class="logo-title">BioImage</h1>
+          <p class="logo-subtitle">Gestión</p>
+        </div>
+      </div>
+    </div>
+    <nav class="sidebar-nav">
+      <button class="nav-item active" data-section="dashboard">
+        <span class="nav-icon" data-icon="dashboard"></span>
+        <span>Inicio</span>
+      </button>
+      <button class="nav-item" data-section="inventario">
+        <span class="nav-icon" data-icon="inventory"></span>
+        <span>Inventario</span>
+      </button>
+      <button class="nav-item" data-section="mantenimientos">
+        <span class="nav-icon" data-icon="wrench"></span>
+        <span>Mantenimientos</span>
+      </button>
+      <button class="nav-item" data-section="historial">
+        <span class="nav-icon" data-icon="clipboard"></span>
+        <span>Historial</span>
+      </button>
+      <button class="nav-item" data-section="reportes">
+        <span class="nav-icon" data-icon="chart"></span>
+        <span>Reportes</span>
+      </button>
+      <button class="nav-item" data-section="beneficios">
+        <span class="nav-icon" data-icon="sparkles"></span>
+        <span>Beneficios</span>
+      </button>
+    </nav>
+    <div class="sidebar-footer">
+      <p>Proyecto académico</p>
+      <p>Ingeniería Biomédica</p>
+    </div>
+  </aside>
+
+  <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+  <main class="main-content">
+
+    <header class="top-header">
+      <button class="menu-toggle" id="menuToggle" aria-label="Abrir menú">
+        <span data-icon="menu" data-icon-size="22"></span>
+      </button>
+      <div class="header-info">
+        <h2 id="sectionTitle">Dashboard</h2>
+        <p id="sectionSubtitle">Resumen general del equipamiento</p>
+      </div>
+      <button class="btn-install" id="btnInstall" style="display:none">
+        <span data-icon="download" data-icon-size="18"></span>
+        Instalar app
+      </button>
+    </header>
+
+    <div class="toast-container" id="toastContainer"></div>
+
+    <!-- DASHBOARD -->
+    <section class="section active" id="section-dashboard">
+      <div class="hero-card fade-in">
+        <div class="hero-mesh" aria-hidden="true"></div>
+        <div class="hero-grid-pattern" aria-hidden="true"></div>
+        <div class="hero-content">
+          <div class="hero-eyebrow">
+            <span data-icon="scan" data-icon-size="16"></span>
+            Gestión biomédica hospitalaria
+          </div>
+          <h2 class="hero-title">BioImage Gestión</h2>
+          <p class="hero-subtitle">Centraliza el inventario, mantenimientos e historial técnico del equipamiento de imagenología en un solo lugar.</p>
+        </div>
+        <div class="hero-visual" aria-hidden="true">
+          <div class="hero-ring hero-ring-1"></div>
+          <div class="hero-ring hero-ring-2"></div>
+          <div class="hero-ring hero-ring-3"></div>
+        </div>
+      </div>
+
+      <div class="objective-card fade-in">
+        <h3 class="card-title-inline">
+          <span class="icon-circle icon-circle-sm" data-icon="target" data-icon-size="18"></span>
+          Objetivo de la herramienta
+        </h3>
+        <p>Centralizar la información técnica del equipamiento médico de imagenología, facilitando el registro de inventario, la programación de mantenimientos, el seguimiento del historial técnico y la toma de decisiones dentro de la gestión biomédica hospitalaria.</p>
+      </div>
+
+      <div class="stats-grid fade-in" id="statsGrid"></div>
+
+      <div class="dashboard-grid fade-in">
+        <div class="card">
+          <h3 class="card-title-inline">
+            <span data-icon="activity" data-icon-size="18"></span>
+            Estados operativos
+          </h3>
+          <div class="status-bar-container" id="statusBar"></div>
+        </div>
+        <div class="card">
+          <h3 class="card-title-inline">
+            <span data-icon="calendar" data-icon-size="18"></span>
+            Próximos mantenimientos
+          </h3>
+          <div id="proximosMantenimientos" class="list-mini"></div>
+        </div>
+        <div class="card">
+          <h3 class="card-title-inline">
+            <span data-icon="shield" data-icon-size="18"></span>
+            Equipos críticos
+          </h3>
+          <div id="equiposCriticos" class="list-mini"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INVENTARIO -->
+    <section class="section" id="section-inventario">
+      <div class="section-toolbar">
+        <div class="search-filters">
+          <div class="search-wrapper">
+            <span class="search-icon" data-icon="search" data-icon-size="18"></span>
+            <input type="search" id="searchEquipos" class="input-search" placeholder="Buscar por nombre, tipo, marca, ubicación...">
+          </div>
+          <select id="filterEstado" class="input-select">
+            <option value="">Todos los estados</option>
+            <option value="Operativo">Operativo</option>
+            <option value="En mantenimiento">En mantenimiento</option>
+            <option value="Fuera de servicio">Fuera de servicio</option>
+          </select>
+          <select id="filterCriticidad" class="input-select">
+            <option value="">Todas las criticidades</option>
+            <option value="Alta">Alta</option>
+            <option value="Media">Media</option>
+            <option value="Baja">Baja</option>
+          </select>
+        </div>
+        <button class="btn btn-primary" id="btnNuevoEquipo">
+          <span data-icon="plus" data-icon-size="18"></span>
+          Agregar equipo
+        </button>
+      </div>
+      <div class="cards-grid" id="equiposGrid"></div>
+    </section>
+
+    <!-- MANTENIMIENTOS -->
+    <section class="section" id="section-mantenimientos">
+      <div class="section-toolbar">
+        <div class="search-filters">
+          <select id="filterTipoMant" class="input-select">
+            <option value="">Todos los tipos</option>
+            <option value="Preventivo">Preventivo</option>
+            <option value="Correctivo">Correctivo</option>
+          </select>
+          <select id="filterEquipoMant" class="input-select">
+            <option value="">Todos los equipos</option>
+          </select>
+        </div>
+        <button class="btn btn-primary" id="btnNuevoMantenimiento">
+          <span data-icon="plus" data-icon-size="18"></span>
+          Registrar mantenimiento
+        </button>
+      </div>
+      <div class="table-container">
+        <table class="data-table" id="tablaMantenimientos">
+          <thead>
+            <tr>
+              <th>Equipo</th>
+              <th>Tipo</th>
+              <th>Fecha programada</th>
+              <th>Estado</th>
+              <th>Responsable</th>
+              <th>Acciones</th>
+            </tr>
+          </thead>
+          <tbody id="mantenimientosBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- HISTORIAL -->
+    <section class="section" id="section-historial">
+      <div class="section-toolbar">
+        <select id="filterHistorialEquipo" class="input-select">
+          <option value="">Todos los equipos</option>
+        </select>
+      </div>
+      <div id="historialContainer"></div>
+    </section>
+
+    <!-- REPORTES -->
+    <section class="section" id="section-reportes">
+      <div class="section-toolbar no-print">
+        <button class="btn btn-secondary" id="btnImprimir">
+          <span data-icon="printer" data-icon-size="18"></span>
+          Imprimir reporte
+        </button>
+        <p class="print-hint no-print">Para un reporte limpio, en la ventana de impresión desactiva <strong>Encabezados y pies de página</strong>.</p>
+      </div>
+      <div id="reportesContainer" class="reportes-content"></div>
+    </section>
+
+    <!-- BENEFICIOS -->
+    <section class="section" id="section-beneficios">
+      <div class="beneficios-grid fade-in">
+        <div class="beneficio-card">
+          <div class="beneficio-icon-wrap">
+            <span data-icon="package" data-icon-size="32"></span>
+          </div>
+          <h3>Mejora la organización del inventario</h3>
+          <p>Centraliza toda la información técnica de los equipos de imagenología en un solo lugar, facilitando su consulta y actualización.</p>
+        </div>
+        <div class="beneficio-card">
+          <div class="beneficio-icon-wrap">
+            <span data-icon="wrench" data-icon-size="32"></span>
+          </div>
+          <h3>Facilita el seguimiento de mantenimientos</h3>
+          <p>Permite programar, registrar y dar seguimiento a mantenimientos preventivos y correctivos de forma ordenada.</p>
+        </div>
+        <div class="beneficio-card">
+          <div class="beneficio-icon-wrap">
+            <span data-icon="hospital" data-icon-size="32"></span>
+          </div>
+          <h3>Fortalece la continuidad operativa del servicio</h3>
+          <p>Ayuda a identificar equipos críticos y fuera de servicio para tomar decisiones que garanticen la atención al paciente.</p>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <nav class="bottom-nav" id="bottomNav">
+    <button class="bottom-nav-item active" data-section="dashboard">
+      <span data-icon="dashboard" data-icon-size="22"></span><small>Inicio</small>
+    </button>
+    <button class="bottom-nav-item" data-section="inventario">
+      <span data-icon="inventory" data-icon-size="22"></span><small>Inventario</small>
+    </button>
+    <button class="bottom-nav-item" data-section="mantenimientos">
+      <span data-icon="wrench" data-icon-size="22"></span><small>Mant.</small>
+    </button>
+    <button class="bottom-nav-item" data-section="historial">
+      <span data-icon="clipboard" data-icon-size="22"></span><small>Historial</small>
+    </button>
+    <button class="bottom-nav-item" data-section="reportes">
+      <span data-icon="chart" data-icon-size="22"></span><small>Reportes</small>
+    </button>
+  </nav>
+
+  <!-- MODAL: EQUIPO -->
+  <div class="modal-overlay" id="modalEquipo">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modalEquipoTitle">Agregar equipo</h3>
+        <button class="modal-close" data-close="modalEquipo">&times;</button>
+      </div>
+      <form id="formEquipo" class="modal-body">
+        <input type="hidden" id="equipoId">
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="nombre_equipo">Nombre del equipo *</label>
+            <input type="text" id="nombre_equipo" required>
+          </div>
+          <div class="form-group">
+            <label for="tipo_equipo">Tipo de equipo *</label>
+            <select id="tipo_equipo" required>
+              <option value="">Seleccionar...</option>
+              <option>Radiografía convencional</option>
+              <option>Tomografía computarizada</option>
+              <option>Resonancia magnética</option>
+              <option>Mamografía</option>
+              <option>Ecografía</option>
+              <option>Arco en C</option>
+              <option>Densitometría ósea</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="marca">Marca</label>
+            <input type="text" id="marca">
+          </div>
+          <div class="form-group">
+            <label for="modelo">Modelo</label>
+            <input type="text" id="modelo">
+          </div>
+          <div class="form-group">
+            <label for="numero_serie">Número de serie</label>
+            <input type="text" id="numero_serie">
+          </div>
+          <div class="form-group">
+            <label for="ubicacion">Ubicación</label>
+            <input type="text" id="ubicacion">
+          </div>
+          <div class="form-group">
+            <label for="fecha_adquisicion">Fecha de adquisición</label>
+            <input type="date" id="fecha_adquisicion">
+          </div>
+          <div class="form-group">
+            <label for="estado_operativo">Estado operativo</label>
+            <select id="estado_operativo">
+              <option>Operativo</option>
+              <option>En mantenimiento</option>
+              <option>Fuera de servicio</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="criticidad">Criticidad</label>
+            <select id="criticidad">
+              <option>Baja</option>
+              <option>Media</option>
+              <option>Alta</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="frecuencia_uso">Frecuencia de uso</label>
+            <select id="frecuencia_uso">
+              <option>Baja</option>
+              <option>Media</option>
+              <option>Alta</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="riesgo_falla">Riesgo de falla</label>
+            <select id="riesgo_falla">
+              <option>Bajo</option>
+              <option>Medio</option>
+              <option>Alto</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="responsable">Responsable</label>
+            <input type="text" id="responsable">
+          </div>
+          <div class="form-group full-width">
+            <label for="observaciones">Observaciones</label>
+            <textarea id="observaciones" rows="3"></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="modalEquipo">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: DETALLE -->
+  <div class="modal-overlay" id="modalDetalle">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3 id="detalleTitulo">Detalle del equipo</h3>
+        <button class="modal-close" data-close="modalDetalle">&times;</button>
+      </div>
+      <div class="modal-body" id="detalleContenido"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: MANTENIMIENTO -->
+  <div class="modal-overlay" id="modalMantenimiento">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modalMantTitle">Registrar mantenimiento</h3>
+        <button class="modal-close" data-close="modalMantenimiento">&times;</button>
+      </div>
+      <form id="formMantenimiento" class="modal-body">
+        <input type="hidden" id="mantenimientoId">
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="mant_equipo_id">Equipo *</label>
+            <select id="mant_equipo_id" required></select>
+          </div>
+          <div class="form-group">
+            <label for="tipo_mantenimiento">Tipo *</label>
+            <select id="tipo_mantenimiento" required>
+              <option value="Preventivo">Preventivo</option>
+              <option value="Correctivo">Correctivo</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="fecha_programada">Fecha programada</label>
+            <input type="date" id="fecha_programada">
+          </div>
+          <div class="form-group">
+            <label for="fecha_realizada">Fecha realizada</label>
+            <input type="date" id="fecha_realizada">
+          </div>
+          <div class="form-group">
+            <label for="mant_estado">Estado</label>
+            <select id="mant_estado">
+              <option>Pendiente</option>
+              <option>Realizado</option>
+              <option>Reprogramado</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="mant_responsable">Responsable</label>
+            <input type="text" id="mant_responsable">
+          </div>
+          <div class="form-group full-width">
+            <label for="mant_descripcion">Descripción</label>
+            <textarea id="mant_descripcion" rows="2"></textarea>
+          </div>
+          <div class="form-group full-width">
+            <label for="mant_observaciones">Observaciones</label>
+            <textarea id="mant_observaciones" rows="2"></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-close="modalMantenimiento">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: CONFIRMACIÓN -->
+  <div class="modal-overlay" id="modalConfirm">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3 class="card-title-inline">
+          <span data-icon="alert" data-icon-size="20"></span>
+          Confirmar eliminación
+        </h3>
+        <button class="modal-close" data-close="modalConfirm">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirmMessage">¿Está seguro de que desea eliminar este registro?</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" data-close="modalConfirm">Cancelar</button>
+        <button class="btn btn-danger" id="btnConfirmDelete">Eliminar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/icons.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
