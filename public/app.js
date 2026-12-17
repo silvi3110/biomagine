@@ -9,6 +9,18 @@
  */
 
 const API = '/api';
+let session = null;
+const nativeFetch = window.fetch.bind(window);
+window.fetch = (input, init = {}) => {
+  const url = typeof input === 'string' ? input : input.url;
+  if (!url.includes('/api/')) return nativeFetch(input, init);
+  const headers = new Headers(init.headers || {});
+  if (session?.token) headers.set('Authorization', `Bearer ${session.token}`);
+  return nativeFetch(input, { ...init, headers }).then(response => {
+    if (response.status === 401 && session) logout();
+    return response;
+  });
+};
 
 // Estado global de la aplicación
 let equipos = [];
@@ -23,7 +35,9 @@ const sectionTitles = {
   mantenimientos: { title: 'Mantenimientos', subtitle: 'Programación y seguimiento de mantenimientos' },
   historial: { title: 'Historial Técnico', subtitle: 'Registro de intervenciones por equipo' },
   reportes: { title: 'Reportes', subtitle: 'Estadísticas y resumen del inventario' },
-  beneficios: { title: 'Beneficios', subtitle: 'Ventajas de la herramienta de gestión' }
+  criticidad: { title: 'Criticidad y riesgo', subtitle: 'Evaluación metodológica del equipamiento' },
+  reportar: { title: 'Reportar falla', subtitle: 'Aviso de una falla observada en el equipo' },
+  usuarios: { title: 'Usuarios', subtitle: 'Administración de cuentas y permisos' }
 };
 
 // =============================================
@@ -31,34 +45,118 @@ const sectionTitles = {
 // =============================================
 
 document.addEventListener('DOMContentLoaded', () => {
+  bootstrapAuth();
+});
+
+async function bootstrapAuth() {
+  const token = sessionStorage.getItem('bioimage_token');
+  if (token) {
+    const response = await nativeFetch(`${API}/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
+    if (response.ok) {
+      const me = await response.json();
+      session = { token, user: me.user, permisos: me.permisos || [] };
+      startApp();
+      return;
+    }
+    sessionStorage.removeItem('bioimage_token');
+  }
+  showLogin();
+}
+
+function showLogin() {
+  document.body.classList.add('auth-locked');
+  const screen = document.createElement('div');
+  screen.id = 'loginScreen';
+  screen.innerHTML = `<div class="login-card"><div class="login-brand"><span class="login-mark">⌁</span><div><h1>BioImage</h1><p>Gestión biomédica</p></div></div><p class="login-caption">Acceso institucional al sistema de equipamiento médico</p><form id="loginForm"><label>Usuario<input id="loginUser" autocomplete="username" required></label><label>Contraseña<div class="password-field"><input id="loginPassword" type="password" autocomplete="current-password" required><button type="button" id="togglePassword">Mostrar</button></div></label><button class="btn btn-primary login-submit" type="submit">Iniciar sesión</button><p id="loginError" class="login-error"></p></form></div>`;
+  document.body.appendChild(screen);
+  document.getElementById('togglePassword').onclick = () => { const input = document.getElementById('loginPassword'); input.type = input.type === 'password' ? 'text' : 'password'; document.getElementById('togglePassword').textContent = input.type === 'password' ? 'Mostrar' : 'Ocultar'; };
+  document.getElementById('loginForm').onsubmit = async event => { event.preventDefault(); const error = document.getElementById('loginError'); error.textContent = ''; const response = await nativeFetch(`${API}/auth/login`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ username:document.getElementById('loginUser').value, password:document.getElementById('loginPassword').value }) }); const data = await response.json(); if (!response.ok) { error.textContent = data.error || 'No se pudo iniciar sesión'; return; } session = data; sessionStorage.setItem('bioimage_token', data.token); screen.remove(); startApp(); };
+}
+
+function startApp() {
+  document.body.classList.remove('auth-locked');
   initNavigation();
   initModals();
   initForms();
   initFilters();
+  initAdvancedModules();
+  addSessionControls();
   registerServiceWorker();
   initPWAInstall();
   loadAllData();
-});
+}
 
+function can(permission) { return session?.permisos?.includes(permission) || session?.user?.rol === 'gestion'; }
+function addSessionControls() {
+  const header = document.querySelector('.top-header');
+  if (!header || document.getElementById('sessionControls')) return;
+  const controls = document.createElement('div'); controls.id = 'sessionControls'; controls.innerHTML = `<span class="user-chip">${session.user.nombre} · ${session.user.rol}</span><button class="btn btn-secondary btn-logout" id="btnLogout">Cerrar sesión</button>`; header.appendChild(controls); document.getElementById('btnLogout').onclick = logout;
+  document.querySelectorAll('[data-permission]').forEach(el => { if (!can(el.dataset.permission)) el.remove(); });
+  if (!can('inventario.ver') && can('falla.reportar')) navigateTo('reportar');
+}
+async function logout() { if (!session) return; try { await nativeFetch(`${API}/auth/logout`, { method:'POST', headers:{Authorization:`Bearer ${session.token}`} }); } catch {} session = null; sessionStorage.removeItem('bioimage_token'); location.reload(); }
+
+function initAdvancedModules() {
+  const geForm = document.getElementById('formGE');
+  if (geForm) { geForm.addEventListener('submit', saveGE); loadGECriteria(); }
+  const indicatorForm = document.getElementById('formIndicadores');
+  if (indicatorForm) {
+    const hoy = new Date().toISOString().slice(0, 10);
+    document.getElementById('indDesde').value = hoy;
+    document.getElementById('indHasta').value = hoy;
+    indicatorForm.addEventListener('submit', saveIndicadores);
+    indicatorForm.addEventListener('input', () => { previewIndicadores(false); });
+    document.getElementById('btnCalcularIndicadores').onclick = () => previewIndicadores(true);
+    document.getElementById('btnLimpiarIndicadores').onclick = clearIndicadores;
+    document.getElementById('indEquipo')?.addEventListener('change', renderIndicadoresHistorial);
+  }
+  const avisoForm = document.getElementById('formAviso');
+  if (avisoForm) {
+    avisoForm.addEventListener('submit', saveAviso);
+    const fecha = document.getElementById('avisoFecha');
+    if (fecha) fecha.value = new Date().toISOString().slice(0, 16);
+    document.getElementById('avisoEquipo')?.addEventListener('change', fillAvisoEquipo);
+  }
+  const usersButton = document.getElementById('btnNuevoUsuario'); if (usersButton) usersButton.onclick = createUser;
+}
+function fillAvisoEquipo() { const option=document.getElementById('avisoEquipo')?.selectedOptions?.[0]; if (!option) return; const code=document.getElementById('avisoCodigo'); const area=document.getElementById('avisoArea'); if (code) code.value=option.dataset.code||''; if (area && !area.value) area.value=option.dataset.area||''; }
+function clearIndicadores() { ['indHoras','indFallas','indHorasRep','indReps','indPrevP','indPrevC'].forEach(id=>{ const el=document.getElementById(id); if(el) el.value=''; }); const preview=document.getElementById('indicadoresPreview'); if(preview) preview.innerHTML=''; const msg=document.getElementById('indMensaje'); if(msg) msg.textContent=''; }
+
+async function loadGECriteria() {
+  const response = await fetch(`${API}/criticidad/criterios`); if (!response.ok) return; const data = await response.json();
+  [['geFuncion',data.funcion],['geRiesgo',data.riesgo],['geMantenimiento',data.mantenimiento]].forEach(([id,items]) => { const select=document.getElementById(id); if (select) select.innerHTML='<option value="">Seleccionar criterio...</option>'+items.map(x=>`<option value="${x[1]}" data-label="${x[0]}">${x[0]} (${x[1]})</option>`).join(''); });
+}
+function paintScore(box, items) { box.style.display = 'grid'; box.innerHTML = items.map(item => `<div class="${item.total ? 'ge-total' : ''}"><strong>${item.value}</strong><span>${item.label}</span></div>`).join(''); }
+async function saveGE(event) { event.preventDefault(); const values=['geFuncion','geRiesgo','geMantenimiento'].map(id=>document.getElementById(id)); if (values.some(v => !v.value)) return; const payload={equipo_id:document.getElementById('geEquipo').value,funcion_puntos:values[0].value,riesgo_puntos:values[1].value,mantenimiento_puntos:values[2].value,funcion_criterio:values[0].selectedOptions[0].dataset.label,riesgo_criterio:values[1].selectedOptions[0].dataset.label,mantenimiento_criterio:values[2].selectedOptions[0].dataset.label,justificacion:document.getElementById('geJustificacion').value}; const r=await fetch(`${API}/criticidad/evaluaciones`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const data=await r.json();const box=document.getElementById('geResultado'); if (!r.ok) { box.style.display='block'; box.className='notice notice-error'; box.textContent=data.error||'No se pudo guardar'; return; } const equipo=equipos.find(e=>String(e.id)===String(payload.equipo_id)); if (equipo) { equipo.ge_funcion_puntos=Number(payload.funcion_puntos); equipo.ge_riesgo_puntos=Number(payload.riesgo_puntos); equipo.ge_mantenimiento_puntos=Number(payload.mantenimiento_puntos); equipo.ge_total=data.total_ge; } paintScore(box,[{value:payload.funcion_puntos,label:'Función'},{value:payload.riesgo_puntos,label:'Riesgo'},{value:payload.mantenimiento_puntos,label:'Mantenimiento'},{value:data.total_ge,label:`GE = ${payload.funcion_puntos} + ${payload.riesgo_puntos} + ${payload.mantenimiento_puntos}`,total:true}]); renderEquipos(); renderEvaluacionesGE(); }
+async function renderEvaluacionesGE() { const box=document.getElementById('geLista'); if (!box || !can('inventario.ver')) return; const r=await fetch(`${API}/criticidad/evaluaciones`); if (!r.ok) return; const rows=await r.json(); box.innerHTML=rows.length?`<h4>Evaluaciones guardadas</h4>`+rows.map(g=>`<div class="aviso-item"><strong>${g.nombre_equipo}</strong> · GE ${g.total_ge}<br><small>Función ${g.funcion_puntos} + Riesgo ${g.riesgo_puntos} + Mantenimiento ${g.mantenimiento_puntos}</small></div>`).join(''):''; }
+function previewIndicadores() { const box=document.getElementById('indicadoresPreview'); if (!box) return; const op=+document.getElementById('indHoras').value, fallas=+document.getElementById('indFallas').value, hrep=+document.getElementById('indHorasRep').value, reps=+document.getElementById('indReps').value, down=+document.getElementById('indHorasDown').value, pp=+document.getElementById('indPrevP').value, pc=+document.getElementById('indPrevC').value; const mtbf=op>0&&fallas>0?`${(op/fallas).toFixed(2)} h`:'Datos insuficientes'; const mttr=reps>0?`${(hrep/reps).toFixed(2)} h`:'Datos insuficientes'; const disp=op+down>0?`${(op/(op+down)*100).toFixed(2)}%`:'Datos insuficientes'; const cum=pp>0?`${(pc/pp*100).toFixed(2)}%`:'Datos insuficientes'; paintScore(box,[{value:mtbf,label:'MTBF = operación / fallas'},{value:mttr,label:'MTTR = reparación / reparaciones'},{value:disp,label:'Disponibilidad = operación / (operación + fuera de servicio)'},{value:cum,label:'Cumplimiento = cumplidos / programados'}]); }
+async function saveIndicadores(event) { event.preventDefault(); const payload={equipo_id:document.getElementById('indEquipo').value,desde:document.getElementById('indDesde').value,hasta:document.getElementById('indHasta').value,horas_operacion:document.getElementById('indHoras').value,fallas:document.getElementById('indFallas').value,horas_reparacion:document.getElementById('indHorasRep').value,reparaciones:document.getElementById('indReps').value,preventivos_programados:document.getElementById('indPrevP').value,preventivos_realizados:document.getElementById('indPrevC').value}; const r=await fetch(`${API}/indicadores/registro`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}); const data=await r.json(); if (!r.ok) { showToast(data.error||'No se pudo guardar','error'); return; } document.getElementById('reportEquipo').value=payload.equipo_id; document.getElementById('reportDesde').value=data.desde; document.getElementById('reportHasta').value=data.hasta; previewIndicadores(); await Promise.all([renderReportes(),renderIndicadoresHistorial()]); showToast('Indicadores calculados y guardados','success'); document.getElementById('reportesContainer')?.scrollIntoView({behavior:'smooth',block:'start'}); }
+async function renderIndicadoresHistorial() { const box=document.getElementById('indHistorial'); if (!box || !can('reportes.ver')) return; const equipo=document.getElementById('indEquipo')?.value; const r=await fetch(`${API}/indicadores/historial${equipo?`?equipo_id=${encodeURIComponent(equipo)}`:''}`); if (!r.ok) return; const rows=await r.json(); box.innerHTML=rows.length?`<h4>Historial de cálculos guardados</h4><div class="aviso-list">${rows.map(x=>`<div class="aviso-item"><strong>${x.nombre_equipo}</strong> · ${x.desde} a ${x.hasta}<br>MTBF ${Number(x.mtbf).toFixed(2)} h · MTTR ${Number(x.mttr).toFixed(2)} h · Disponibilidad ${Number(x.disponibilidad).toFixed(2)}% · Cumplimiento ${Number(x.cumplimiento).toFixed(2)}%</div>`).join('')}</div>`:'<p>Aún no hay cálculos guardados.</p>'; }
+async function renderAvisos() { const select=document.getElementById('avisoEquipo'); const list=document.getElementById('avisoLista'); if (!select || !can('falla.reportar')) return; const [equiposAviso, avisos]=await Promise.all([fetch(`${API}/reportes-falla/equipos`).then(r=>r.ok?r.json():[]), fetch(`${API}/reportes-falla`).then(r=>r.ok?r.json():[])]); const current=select.value; select.innerHTML='<option value="">Seleccionar equipo...</option>'+equiposAviso.map(e=>`<option value="${e.id}" data-code="${e.codigo_inventario||''}" data-area="${e.ubicacion||''}">${e.nombre_equipo}${e.ubicacion?` · ${e.ubicacion}`:''}</option>`).join(''); if (current) select.value=current; list.innerHTML=avisos.length?`<h4>Mis reportes</h4>`+avisos.map(a=>`<div class="aviso-item"><strong>${a.codigo} · ${a.nombre_equipo}</strong> · ${a.estado}<br><small>${a.urgencia} · ${a.area} · ${a.fecha_hora}</small><br>${a.descripcion}</div>`).join(''):'<p>Todavía no hay reportes.</p>'; const gestion=document.getElementById('avisoGestion'); if (gestion && can('reportes.gestionar')) gestion.innerHTML=avisos.length?`<h4>Reportes para revisión</h4>`+avisos.map(a=>`<div class="aviso-item"><strong>${a.codigo} · ${a.nombre_equipo}</strong><br>${a.descripcion}<br><select data-reporte-id="${a.id}" class="reporte-estado"><option ${a.estado==='Pendiente'?'selected':''}>Pendiente</option><option ${a.estado==='En revisión'?'selected':''}>En revisión</option><option ${a.estado==='En mantenimiento'?'selected':''}>En mantenimiento</option><option ${a.estado==='Resuelto'?'selected':''}>Resuelto</option></select> <button class="btn btn-secondary btn-confirmar-reporte" data-id="${a.id}">Confirmar falla</button></div>`).join(''):''; gestion?.querySelectorAll('.reporte-estado').forEach(el=>el.onchange=async()=>{await fetch(`${API}/reportes-falla/${el.dataset.reporteId}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({estado:el.value})});await renderAvisos();}); gestion?.querySelectorAll('.btn-confirmar-reporte').forEach(btn=>btn.onclick=async()=>{await fetch(`${API}/reportes-falla/${btn.dataset.id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmar_falla:true})});await renderAvisos();}); }
+async function saveAviso(event) { event.preventDefault(); const option=document.getElementById('avisoEquipo').selectedOptions[0]; const payload={equipo_id:document.getElementById('avisoEquipo').value,codigo_equipo:document.getElementById('avisoCodigo').value,area:document.getElementById('avisoArea').value.trim(),fecha_hora:document.getElementById('avisoFecha').value,urgencia:document.getElementById('avisoUrgencia').value,descripcion:document.getElementById('avisoDescripcion').value.trim(),observaciones:document.getElementById('avisoNotas').value.trim()}; const r=await fetch(`${API}/reportes-falla`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}); const data=await r.json(); const box=document.getElementById('avisoResultado'); if (!r.ok) { box.style.display='block'; box.className='notice notice-error'; box.textContent=data.error||'No se pudo enviar'; return; } box.style.display='block'; paintScore(box,[{value:data.codigo,label:data.nombre_equipo},{value:data.estado,label:'Estado inicial',total:true}]); document.getElementById('avisoDescripcion').value=''; document.getElementById('avisoNotas').value=''; await renderAvisos(); showToast('Reporte enviado','success'); }
+async function renderUsuarios() { if (!can('usuarios.gestionar')) return; const r=await fetch(`${API}/usuarios`); if(!r.ok)return; const users=await r.json(); const body=document.getElementById('usuariosBody'); if(body)body.innerHTML=users.map(u=>`<tr><td>${u.username}</td><td>${u.nombre} ${u.apellidos}</td><td>${u.rol}</td><td>${u.activo?'Activo':'Inactivo'}</td><td><button class="btn btn-secondary" onclick="toggleUser(${u.id},${!u.activo})">${u.activo?'Desactivar':'Activar'}</button></td></tr>`).join(''); }
+async function toggleUser(id, active) { const r=await fetch(`${API}/usuarios/${id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({activo:active})});if(r.ok){showToast('Estado de usuario actualizado','success');renderUsuarios();} }
+async function createUser() { const username=prompt('Nombre de usuario:'); if(!username)return; const password=prompt('Contraseña inicial (mínimo 10 caracteres):'); if(!password)return; const nombre=prompt('Nombre:')||username; const apellidos=prompt('Apellidos:')||'Usuario'; const rol=prompt('Rol: gestion, tecnico, supervisor o enfermeria','tecnico'); const r=await fetch(`${API}/usuarios`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password,nombre,apellidos,rol})});const data=await r.json();showToast(r.ok?'Usuario creado':data.error,r.ok?'success':'error');renderUsuarios(); }
 /**
  * Carga todos los datos desde la API
  */
 async function loadAllData() {
   try {
-    const [eq, mant, hist] = await Promise.all([
-      fetch(`${API}/equipos`).then(r => r.json()),
-      fetch(`${API}/mantenimientos`).then(r => r.json()),
-      fetch(`${API}/historial`).then(r => r.json())
-    ]);
-    equipos = eq;
-    mantenimientos = mant;
-    historial = hist;
-    renderDashboard();
-    renderEquipos();
-    renderMantenimientos();
-    renderHistorial();
-    renderReportes();
+    const read = async (url, permission) => {
+      if (!can(permission)) return [];
+      const response = await fetch(url);
+      return response.ok ? response.json() : [];
+    };
+    equipos = await read(`${API}/equipos`, 'inventario.ver');
+    mantenimientos = await read(`${API}/mantenimientos`, 'mantenimiento.ver');
+    historial = await read(`${API}/historial`, 'historial.ver');
+    if (can('inventario.ver')) { renderDashboard(); renderEquipos(); renderEvaluacionesGE(); }
+    if (can('mantenimiento.ver')) renderMantenimientos();
+    if (can('historial.ver')) renderHistorial();
+    if (can('reportes.ver')) renderReportes();
     populateEquipoSelects();
+    renderUsuarios();
+    if (can('falla.reportar')) await renderAvisos();
   } catch (error) {
     showToast('Error al conectar con el servidor. Verifique que esté ejecutándose.', 'error');
     console.error(error);
@@ -130,6 +228,26 @@ function initModals() {
   document.getElementById('btnNuevoMantenimiento').addEventListener('click', () => openMantenimientoModal());
   document.getElementById('btnConfirmDelete').addEventListener('click', confirmDelete);
   document.getElementById('btnImprimir').addEventListener('click', imprimirReporte);
+  document.getElementById('btnExportarExcel').addEventListener('click', exportarReporteCSV);
+  ['reportEquipo','reportDesde','reportHasta'].forEach(id => document.getElementById(id)?.addEventListener('change', renderReportes));
+}
+
+function reportQuery() {
+  const params = new URLSearchParams();
+  const equipo = document.getElementById('reportEquipo')?.value;
+  const desde = document.getElementById('reportDesde')?.value;
+  const hasta = document.getElementById('reportHasta')?.value;
+  if (equipo) params.set('equipo_id', equipo);
+  if (desde) params.set('desde', desde);
+  if (hasta) params.set('hasta', hasta);
+  return params;
+}
+
+async function exportarReporteCSV() {
+  const response = await fetch(`${API}/reportes/export-completo.csv?${reportQuery()}`);
+  if (!response.ok) { alert((await response.json()).error || 'No se pudo exportar'); return; }
+  const blob = await response.blob();
+  const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'bioimage-reporte.csv'; link.click(); URL.revokeObjectURL(link.href);
 }
 
 async function imprimirReporte() {
@@ -273,6 +391,7 @@ function viewEquipo(id) {
       <div class="detalle-item"><label>Frecuencia de uso</label><p>${equipo.frecuencia_uso}</p></div>
       <div class="detalle-item"><label>Riesgo de falla</label><p>${equipo.riesgo_falla}</p></div>
       <div class="detalle-item"><label>Responsable</label><p>${equipo.responsable || '—'}</p></div>
+      <div class="detalle-item"><label>Índice GE</label><p>${equipo.ge_total ? `${equipo.ge_total} (Función ${equipo.ge_funcion_puntos} + Riesgo ${equipo.ge_riesgo_puntos} + Mantenimiento ${equipo.ge_mantenimiento_puntos})` : 'Sin evaluación guardada'}</p></div>
       <div class="detalle-item" style="grid-column:1/-1"><label>Observaciones</label><p>${equipo.observaciones || 'Sin observaciones'}</p></div>
     </div>
   `;
@@ -484,10 +603,10 @@ function renderEquipos() {
       <div class="equipo-card-info">${icon('tag', 14)} ${e.tipo_equipo}</div>
       <div class="equipo-card-info">${icon('settings', 14)} ${e.marca || ''} ${e.modelo || ''}</div>
       <div class="equipo-card-info">${icon('user', 14)} ${e.responsable || 'Sin responsable'}</div>
+      <div class="equipo-card-info">${icon('activity', 14)} ${e.ge_total ? `GE ${e.ge_total} = ${e.ge_funcion_puntos} + ${e.ge_riesgo_puntos} + ${e.ge_mantenimiento_puntos}` : 'GE sin evaluar'}</div>
       <div class="equipo-card-actions">
         <button class="btn btn-sm btn-secondary" onclick="viewEquipo(${e.id})">Ver detalle</button>
-        <button class="btn btn-sm btn-primary" onclick="editEquipo(${e.id})">Editar</button>
-        <button class="btn btn-sm btn-danger" onclick="deleteEquipo(${e.id})">Eliminar</button>
+        ${can('inventario.editar') ? `<button class="btn btn-sm btn-primary" onclick="editEquipo(${e.id})">Editar</button><button class="btn btn-sm btn-danger" onclick="deleteEquipo(${e.id})">Eliminar</button>` : ''}
       </div>
     </div>
   `;
@@ -519,8 +638,7 @@ function renderMantenimientos() {
       <td>${badgeEstadoMant(m.estado)}</td>
       <td>${m.responsable || '—'}</td>
       <td class="table-actions">
-        <button class="btn-icon" title="Editar" onclick="editMantenimiento(${m.id})">${icon('edit', 16)}</button>
-        <button class="btn-icon btn-icon-danger" title="Eliminar" onclick="deleteMantenimiento(${m.id})">${icon('trash', 16)}</button>
+        ${can('mantenimiento.editar') ? `<button class="btn-icon" title="Editar" onclick="editMantenimiento(${m.id})">${icon('edit', 16)}</button><button class="btn-icon btn-icon-danger" title="Eliminar" onclick="deleteMantenimiento(${m.id})">${icon('trash', 16)}</button>` : '<span class="print-hint">Solo consulta</span>'}
       </td>
     </tr>
   `).join('');
@@ -571,7 +689,11 @@ function renderHistorial() {
 
 async function renderReportes() {
   try {
-    const data = await fetch(`${API}/reportes/resumen`).then(r => r.json());
+    const query = reportQuery();
+    const [data, detail] = await Promise.all([
+      fetch(`${API}/reportes/resumen?${query}`).then(async r => { const value = await r.json(); if (!r.ok) throw new Error(value.error || 'No se pudo cargar el reporte'); return value; }),
+      fetch(`${API}/reportes/detalle?${query}`).then(async r => { const value = await r.json(); if (!r.ok) throw new Error(value.error || 'No se pudo cargar el detalle'); return value; })
+    ]);
     const container = document.getElementById('reportesContainer');
     const fecha = new Date().toLocaleDateString('es-ES', {
       day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit'
@@ -586,7 +708,7 @@ async function renderReportes() {
             <p>Reporte del equipamiento médico de imagenología</p>
           </div>
         </div>
-        <p class="print-report-date">Generado el ${fecha}</p>
+        <p class="print-report-date">Generado el ${fecha} · Usuario: ${data.usuario_responsable || session?.user?.username || ''} · Periodo: ${data.periodo?.desde || 'Todos'} a ${data.periodo?.hasta || 'Todos'}</p>
       </div>
 
       <h3 class="reportes-heading">${icon('chart', 20)} Resumen del equipamiento</h3>
@@ -627,6 +749,18 @@ async function renderReportes() {
           <div class="value">${data.mantenimientos_correctivos}</div>
           <div class="label">Mant. correctivos</div>
         </div>
+        <div class="reporte-stat">
+          <div class="value">${data.mantenimientos_atrasados}</div>
+          <div class="label">Mant. atrasados</div>
+        </div>
+      </div>
+
+      <h3 class="reportes-heading reportes-heading-spaced">${icon('activity', 20)} Indicadores calculados desde la base de datos</h3>
+      <div class="reportes-grid">
+        <div class="reporte-stat"><div class="value">${data.indicadores?.mtbf == null ? 'Datos insuficientes' : `${data.indicadores.mtbf.toFixed(2)} h`}</div><div class="label">MTBF = operación / fallas</div></div>
+        <div class="reporte-stat"><div class="value">${data.indicadores?.mttr == null ? 'Datos insuficientes' : `${data.indicadores.mttr.toFixed(2)} h`}</div><div class="label">MTTR = reparación / reparaciones</div></div>
+        <div class="reporte-stat"><div class="value">${data.indicadores?.disponibilidad == null ? 'Datos insuficientes' : `${data.indicadores.disponibilidad.toFixed(2)}%`}</div><div class="label">Disponibilidad operativa</div></div>
+        <div class="reporte-stat"><div class="value">${data.indicadores?.cumplimiento_preventivo == null ? 'Datos insuficientes' : `${data.indicadores.cumplimiento_preventivo.toFixed(2)}%`}</div><div class="label">Cumplimiento preventivo</div></div>
       </div>
 
       <h3 class="reportes-heading reportes-heading-spaced">${icon('clipboard', 20)} Tabla resumen de equipos</h3>
@@ -657,13 +791,21 @@ async function renderReportes() {
         </table>
       </div>
 
+      <h3 class="reportes-heading reportes-heading-spaced">${icon('wrench', 20)} Mantenimientos del periodo</h3>
+      <div class="table-container"><table class="data-table"><thead><tr><th>Equipo</th><th>Tipo</th><th>Programado</th><th>Estado</th><th>Responsable</th></tr></thead><tbody>
+        ${(detail.maintenance || []).map(m => `<tr><td>${m.nombre_equipo}</td><td>${m.tipo_mantenimiento}</td><td>${m.fecha_programada || '—'}</td><td>${m.estado}</td><td>${m.responsable || '—'}</td></tr>`).join('') || '<tr><td colspan="5">Sin mantenimientos en el periodo</td></tr>'}
+      </tbody></table></div>
+
+      <h3 class="reportes-heading reportes-heading-spaced">${icon('alertCircle', 20)} Situaciones prioritarias</h3>
+      <div class="priority-list">${(detail.priorities || []).map(p => `<div class="priority-item"><strong>${p.nombre_equipo}</strong><span>${p.estado_operativo} · Criticidad ${p.criticidad}</span></div>`).join('') || '<p>Sin situaciones prioritarias registradas.</p>'}</div>
+
       <div class="print-report-footer">
         <p>BioImage Gestión · Gestión de equipamiento médico de imagenología</p>
         <p>Proyecto académico · Ingeniería Biomédica</p>
       </div>
     `;
   } catch (error) {
-    console.error(error);
+    console.error(error); document.getElementById('reportesContainer').innerHTML = `<div class="notice notice-error">${error.message}</div>`;
   }
 }
 
@@ -676,8 +818,9 @@ function populateEquipoSelects() {
     `<option value="${e.id}">${e.nombre_equipo}</option>`
   ).join('');
 
-  ['mant_equipo_id', 'filterEquipoMant', 'filterHistorialEquipo'].forEach(id => {
+  ['mant_equipo_id', 'filterEquipoMant', 'filterHistorialEquipo', 'geEquipo', 'reportEquipo', 'indEquipo'].forEach(id => {
     const select = document.getElementById(id);
+    if (!select) return;
     const current = select.value;
     const defaultOpt = id.includes('filter')
       ? '<option value="">Todos los equipos</option>'

@@ -7,7 +7,7 @@
  * - Mejora la experiencia en dispositivos móviles
  */
 
-const CACHE_NAME = 'bioimage-gestion-v4';
+const CACHE_NAME = 'bioimage-gestion-v7';
 const ASSETS = [
   '/',
   '/index.html',

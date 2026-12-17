@@ -12,7 +12,7 @@
 const { DatabaseSync } = require('node:sqlite');
 const path = require('path');
 
-const DB_PATH = path.join(__dirname, 'biomedical_equipment.db');
+const DB_PATH = process.env.BIOIMAGE_DB || path.join(__dirname, 'biomedical_equipment.db');
 const db = new DatabaseSync(DB_PATH);
 
 // Activar claves foráneas en SQLite
@@ -64,7 +64,217 @@ function crearTablas() {
       responsable TEXT,
       FOREIGN KEY(equipo_id) REFERENCES equipos(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS roles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nombre TEXT NOT NULL UNIQUE,
+      descripcion TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS permisos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      clave TEXT NOT NULL UNIQUE,
+      descripcion TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS rol_permisos (
+      rol_id INTEGER NOT NULL,
+      permiso_id INTEGER NOT NULL,
+      PRIMARY KEY (rol_id, permiso_id),
+      FOREIGN KEY(rol_id) REFERENCES roles(id) ON DELETE CASCADE,
+      FOREIGN KEY(permiso_id) REFERENCES permisos(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS usuarios (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nombre TEXT NOT NULL,
+      apellidos TEXT NOT NULL,
+      username TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      rol_id INTEGER NOT NULL,
+      activo INTEGER NOT NULL DEFAULT 1 CHECK (activo IN (0, 1)),
+      creado_en TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      actualizado_en TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      ultimo_acceso TEXT,
+      FOREIGN KEY(rol_id) REFERENCES roles(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS sesiones (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      token_hash TEXT NOT NULL UNIQUE,
+      usuario_id INTEGER NOT NULL,
+      expira_en TEXT NOT NULL,
+      creado_en TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(usuario_id) REFERENCES usuarios(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS auditoria (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      usuario_id INTEGER,
+      accion TEXT NOT NULL,
+      entidad TEXT NOT NULL,
+      entidad_id INTEGER,
+      detalle TEXT,
+      creado_en TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS fallas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      equipo_id INTEGER NOT NULL,
+      fecha_inicio TEXT NOT NULL,
+      fecha_fin TEXT,
+      descripcion TEXT NOT NULL,
+      horas_operacion REAL,
+      usuario_id INTEGER,
+      FOREIGN KEY(equipo_id) REFERENCES equipos(id) ON DELETE CASCADE,
+      FOREIGN KEY(usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS reparaciones (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      equipo_id INTEGER NOT NULL,
+      mantenimiento_id INTEGER,
+      inicio TEXT NOT NULL,
+      fin TEXT,
+      tecnico TEXT NOT NULL,
+      repuestos TEXT,
+      prueba_funcional TEXT,
+      estado TEXT NOT NULL DEFAULT 'Pendiente',
+      usuario_id INTEGER,
+      FOREIGN KEY(equipo_id) REFERENCES equipos(id) ON DELETE CASCADE,
+      FOREIGN KEY(mantenimiento_id) REFERENCES mantenimientos(id) ON DELETE SET NULL,
+      FOREIGN KEY(usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS operacion_equipo (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      equipo_id INTEGER NOT NULL,
+      periodo_inicio TEXT NOT NULL,
+      periodo_fin TEXT NOT NULL,
+      horas_operacion REAL NOT NULL CHECK (horas_operacion >= 0),
+      usuario_id INTEGER,
+      FOREIGN KEY(equipo_id) REFERENCES equipos(id) ON DELETE CASCADE,
+      FOREIGN KEY(usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS indisponibilidades (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      equipo_id INTEGER NOT NULL,
+      inicio TEXT NOT NULL,
+      fin TEXT,
+      motivo TEXT NOT NULL,
+      usuario_id INTEGER,
+      FOREIGN KEY(equipo_id) REFERENCES equipos(id) ON DELETE CASCADE,
+      FOREIGN KEY(usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS evaluaciones_ge (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      equipo_id INTEGER NOT NULL,
+      funcion_puntos INTEGER NOT NULL,
+      riesgo_puntos INTEGER NOT NULL,
+      mantenimiento_puntos INTEGER NOT NULL,
+      funcion_criterio TEXT NOT NULL,
+      riesgo_criterio TEXT NOT NULL,
+      mantenimiento_criterio TEXT NOT NULL,
+      total_ge INTEGER NOT NULL,
+      justificacion TEXT,
+      evaluado_en TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      usuario_id INTEGER,
+      FOREIGN KEY(equipo_id) REFERENCES equipos(id) ON DELETE CASCADE,
+      FOREIGN KEY(usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS calculos_indicadores (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      equipo_id INTEGER NOT NULL,
+      desde TEXT NOT NULL,
+      hasta TEXT NOT NULL,
+      horas_operacion REAL NOT NULL,
+      fallas INTEGER NOT NULL,
+      horas_reparacion REAL NOT NULL,
+      reparaciones INTEGER NOT NULL,
+      mtbf REAL NOT NULL,
+      mttr REAL NOT NULL,
+      disponibilidad REAL NOT NULL,
+      preventivos_programados INTEGER NOT NULL,
+      preventivos_realizados INTEGER NOT NULL,
+      cumplimiento REAL NOT NULL,
+      usuario_id INTEGER,
+      creado_en TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(equipo_id) REFERENCES equipos(id) ON DELETE CASCADE,
+      FOREIGN KEY(usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS reportes_falla (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      codigo TEXT NOT NULL UNIQUE,
+      equipo_id INTEGER NOT NULL,
+      codigo_equipo TEXT,
+      area TEXT NOT NULL,
+      fecha_hora TEXT NOT NULL,
+      descripcion TEXT NOT NULL,
+      urgencia TEXT NOT NULL,
+      observaciones TEXT,
+      estado TEXT NOT NULL DEFAULT 'Pendiente',
+      falla_confirmada INTEGER NOT NULL DEFAULT 0,
+      usuario_id INTEGER,
+      creado_en TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      actualizado_en TEXT,
+      FOREIGN KEY(equipo_id) REFERENCES equipos(id) ON DELETE CASCADE,
+      FOREIGN KEY(usuario_id) REFERENCES usuarios(id) ON DELETE SET NULL
+    );
   `);
+
+  const addColumn = (table, column, definition) => {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+    if (!columns.some(c => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  };
+  addColumn('equipos', 'codigo_inventario', 'TEXT');
+  addColumn('equipos', 'caracteristicas_tecnicas', 'TEXT');
+  addColumn('equipos', 'ge_funcion_puntos', 'INTEGER');
+  addColumn('equipos', 'ge_riesgo_puntos', 'INTEGER');
+  addColumn('equipos', 'ge_mantenimiento_puntos', 'INTEGER');
+  addColumn('equipos', 'ge_total', 'INTEGER');
+  addColumn('mantenimientos', 'inicio_intervencion', 'TEXT');
+  addColumn('mantenimientos', 'fin_intervencion', 'TEXT');
+  addColumn('mantenimientos', 'repuestos', 'TEXT');
+  addColumn('mantenimientos', 'prueba_funcional', 'TEXT');
+  // Los registros históricos no siempre tenían código de inventario; asignar un
+  // identificador técnico derivado evita reportes sin referencia al equipo.
+  db.exec("UPDATE equipos SET codigo_inventario = 'BIO-' || printf('%04d', id) WHERE codigo_inventario IS NULL OR codigo_inventario = ''");
+}
+
+function insertarConfiguracionSegura() {
+  const roles = [
+    ['gestion', 'Responsable de gestión técnica'],
+    ['tecnico', 'Personal técnico de mantenimiento'],
+    ['supervisor', 'Responsable de supervisión'],
+    ['enfermeria', 'Personal de enfermería que reporta una falla observada']
+  ];
+  const insertRole = db.prepare('INSERT OR IGNORE INTO roles (nombre, descripcion) VALUES (?, ?)');
+  roles.forEach(role => insertRole.run(...role));
+  const permissions = [
+    ['inventario.ver', 'Consultar inventario'], ['inventario.editar', 'Crear y editar equipos'],
+    ['criticidad.editar', 'Evaluar criticidad y GE'], ['mantenimiento.ver', 'Consultar mantenimientos'],
+    ['mantenimiento.editar', 'Crear y actualizar mantenimientos'], ['historial.ver', 'Consultar historial'],
+    ['historial.editar', 'Registrar eventos técnicos'], ['reportes.ver', 'Consultar reportes e indicadores'],
+    ['usuarios.gestionar', 'Administrar usuarios'], ['seguridad.respaldar', 'Gestionar respaldos'],
+    ['falla.reportar', 'Reportar una falla observada en un equipo'],
+    ['indicadores.editar', 'Registrar variables y guardar indicadores'],
+    ['reportes.gestionar', 'Revisar y cambiar el estado de reportes de falla']
+  ];
+  const insertPermission = db.prepare('INSERT OR IGNORE INTO permisos (clave, descripcion) VALUES (?, ?)');
+  permissions.forEach(permission => insertPermission.run(...permission));
+  const rolePermission = db.prepare('INSERT OR IGNORE INTO rol_permisos (rol_id, permiso_id) SELECT ?, id FROM permisos WHERE clave = ?');
+  const all = permissions.map(p => p[0]);
+  all.forEach(key => rolePermission.run(db.prepare("SELECT id FROM roles WHERE nombre = 'gestion'").get().id, key));
+  ['inventario.ver', 'mantenimiento.ver', 'mantenimiento.editar', 'historial.ver', 'historial.editar', 'reportes.ver', 'indicadores.editar', 'falla.reportar', 'reportes.gestionar'].forEach(key =>
+    rolePermission.run(db.prepare("SELECT id FROM roles WHERE nombre = 'tecnico'").get().id, key));
+  ['inventario.ver', 'mantenimiento.ver', 'historial.ver', 'reportes.ver', 'indicadores.editar', 'falla.reportar', 'reportes.gestionar'].forEach(key =>
+    rolePermission.run(db.prepare("SELECT id FROM roles WHERE nombre = 'supervisor'").get().id, key));
+  rolePermission.run(db.prepare("SELECT id FROM roles WHERE nombre = 'enfermeria'").get().id, 'falla.reportar');
 }
 
 /**
@@ -142,5 +352,6 @@ function insertarDatosEjemplo() {
 // Inicializar base de datos al cargar el módulo
 crearTablas();
 insertarDatosEjemplo();
+insertarConfiguracionSegura();
 
 module.exports = db;

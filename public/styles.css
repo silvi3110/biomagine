@@ -1291,3 +1291,35 @@ body {
   .data-table { font-size: 0.8rem; }
   .data-table th, .data-table td { padding: 10px 8px; }
 }
+
+/* Autenticación y controles de sesión */
+.auth-locked > *:not(#loginScreen) { visibility: hidden; }
+#loginScreen { position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; padding: 24px; background: linear-gradient(135deg, #effcfb, #e0f2fe); }
+.login-card { width: min(430px, 100%); padding: 34px; border: 1px solid #dbeafe; border-radius: 24px; background: white; box-shadow: 0 24px 70px rgba(15, 118, 110, .16); }
+.login-brand { display: flex; align-items: center; gap: 14px; color: #0f766e; }
+.login-brand h1 { margin: 0; font-size: 1.8rem; }.login-brand p { margin: 2px 0 0; color: #64748b; }.login-mark { display:grid; place-items:center; width:48px; height:48px; border-radius:15px; color:white; background:#14b8a6; font-size:2rem; }
+.login-caption { color:#64748b; margin: 20px 0 24px; line-height:1.5; }.login-card label { display:block; margin:14px 0; color:#334155; font-weight:600; }.login-card input { width:100%; margin-top:7px; padding:12px 13px; border:1px solid #cbd5e1; border-radius:10px; box-sizing:border-box; font:inherit; }.password-field { position:relative; }.password-field input { padding-right:76px; }.password-field button { position:absolute; right:7px; top:8px; border:0; background:transparent; color:#0f766e; cursor:pointer; padding:8px; }.login-submit { width:100%; margin-top:12px; }.login-error { min-height:20px; color:#b91c1c; font-size:.9rem; }.user-chip { color:#475569; font-size:.82rem; margin-right:10px; }.btn-logout { white-space:nowrap; }
+.ge-panel { margin-top: 22px; }.ge-panel textarea { grid-column:1/-1; min-height:80px; }.notice { margin-top:14px; padding:12px; border-radius:10px; }.notice-success { color:#166534; background:#dcfce7; }.notice-error { color:#991b1b; background:#fee2e2; }
+#sessionControls { margin-left:auto; display:flex; align-items:center; gap:8px; }
+@media (max-width: 700px) { #sessionControls .user-chip { display:none; } .login-card { padding:26px; } }
+.formula-card { margin-bottom: 18px; }
+.formula-card p { color: #64748b; margin: 6px 0 14px; }
+.formula-card label { display: flex; flex-direction: column; gap: 6px; font-size: .85rem; font-weight: 650; color: #334155; }
+.formula-card input, .formula-card select, .formula-card textarea { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 10px; font: inherit; box-sizing: border-box; }
+.formula-card textarea { min-height: 90px; grid-column: 1 / -1; }
+.formula-preview, .ge-score { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 14px; }
+.formula-preview div, .ge-score div { background: #ecfdf9; border-radius: 12px; padding: 12px; color: #115e59; }
+.formula-preview strong, .ge-score strong { display: block; font-size: 1.35rem; }
+.formula-preview span, .ge-score span { font-size: .78rem; }
+.ge-total { background: #0f766e !important; color: white !important; }
+.aviso-item { padding: 10px 0; border-bottom: 1px solid #e2e8f0; }
+.indicator-shared, .indicator-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
+.indicator-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.indicator-grid fieldset { border: 1px solid #dbe4ee; border-radius: 14px; padding: 12px; margin: 0; }
+.indicator-grid legend { font-weight: 750; color: #0f766e; padding: 0 6px; }
+.indicator-grid p, .ind-message { color: #64748b; font-size: .85rem; margin: 4px 0 10px; }
+.indicator-grid label, .indicator-shared label, .formula-card label { display: flex; flex-direction: column; gap: 6px; font-size: .85rem; font-weight: 650; color: #334155; margin-bottom: 8px; }
+.ind-message.error { color: #b91c1c; }
+.ind-message.ok { color: #047857; }
+@media (max-width: 800px) { .indicator-shared, .indicator-actions, .indicator-grid { grid-template-columns: 1fr; } }
+@media (max-width: 800px) { .formula-preview, .ge-score { grid-template-columns: 1fr 1fr; } }

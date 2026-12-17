@@ -1,4 +1,6 @@
 node_modules/
 *.db
 .env
+server/demo-credentials.local.json
+server/backups/
 .DS_Store

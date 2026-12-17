@@ -1,364 +1,142 @@
-/**
- * SERVIDOR BACKEND (Node.js + Express)
- * -------------------------------------
- * Este archivo crea el servidor web que:
- * - Sirve los archivos estáticos del frontend (carpeta public/)
- * - Expone la API REST para equipos, mantenimientos, historial y reportes
- * - Se conecta a la base de datos SQLite
- */
-
 const express = require('express');
 const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const fs = require('fs');
 const db = require('./database');
 
 const app = express();
-const PORT = process.env.PORT || 3000;
-
-// Middleware para interpretar JSON en las peticiones
-app.use(express.json());
-
-// Servir archivos estáticos del frontend (HTML, CSS, JS, PWA)
+const PORT = Number(process.env.PORT || 3000);
+const DB_PATH = path.join(__dirname, 'biomedical_equipment.db');
+const BACKUP_DIR = path.join(__dirname, 'backups');
+const now = () => new Date().toISOString();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '1mb' }));
+app.use((req, res, next) => { res.setHeader('Cache-Control', req.path.startsWith('/api') ? 'no-store' : 'no-cache'); next(); });
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
-// =============================================
-// API REST - EQUIPOS
-// =============================================
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) { return `scrypt$${salt}$${crypto.scryptSync(password, salt, 64).toString('hex')}`; }
+function verifyPassword(password, stored) { const [, salt, expected] = String(stored).split('$'); if (!salt || !expected) return false; const actual = crypto.scryptSync(password, salt, 64).toString('hex'); return crypto.timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex')); }
+function tokenHash(token) { return crypto.createHash('sha256').update(token).digest('hex'); }
+function safeUser(u) { return u && { id:u.id,nombre:u.nombre,apellidos:u.apellidos,username:u.username,rol:u.rol,activo:Boolean(u.activo),creado_en:u.creado_en,ultimo_acceso:u.ultimo_acceso }; }
+function audit(uid, action, entity, id, detail='') { db.prepare('INSERT INTO auditoria (usuario_id,accion,entidad,entidad_id,detalle) VALUES (?,?,?,?,?)').run(uid||null,action,entity,id||null,detail); }
+function getUser(req) { const h=req.get('authorization')||''; const token=h.startsWith('Bearer ')?h.slice(7):req.get('x-session-token'); return token&&db.prepare(`SELECT u.*,r.nombre rol,r.descripcion rol_descripcion FROM sesiones s JOIN usuarios u ON u.id=s.usuario_id JOIN roles r ON r.id=u.rol_id WHERE s.token_hash=? AND u.activo=1 AND s.expira_en>?`).get(tokenHash(token),now()); }
+function auth(req,res,next) { const u=getUser(req); if(!u)return res.status(401).json({error:'Autenticación requerida'}); req.user=u; next(); }
+function permit(key) { return (req,res,next)=>{const ok=db.prepare('SELECT 1 FROM rol_permisos rp JOIN permisos p ON p.id=rp.permiso_id WHERE rp.rol_id=? AND p.clave=?').get(req.user.rol_id,key); return ok?next():res.status(403).json({error:'No tiene permiso para esta acción'});}; }
+function id(v) { const n=Number(v); return Number.isInteger(n)&&n>0?n:null; }
+function hours(a,b) { return a&&b?Math.max(0,(new Date(b)-new Date(a))/3600000):0; }
 
-// Obtener todos los equipos
-app.get('/api/equipos', (req, res) => {
-  try {
-    const equipos = db.prepare('SELECT * FROM equipos ORDER BY nombre_equipo').all();
-    res.json(equipos);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
+// Auth
+app.post('/api/auth/login',(req,res)=>{const {username,password}=req.body||{};const u=db.prepare('SELECT u.*,r.nombre rol FROM usuarios u JOIN roles r ON r.id=u.rol_id WHERE u.username=?').get(String(username||'').trim());if(!u||!u.activo||!verifyPassword(String(password||''),u.password_hash))return res.status(401).json({error:'Usuario o contraseña incorrectos'});const token=crypto.randomBytes(32).toString('hex');const expiry=new Date(Date.now()+8*3600000).toISOString();db.prepare('INSERT INTO sesiones(token_hash,usuario_id,expira_en) VALUES(?,?,?)').run(tokenHash(token),u.id,expiry);db.prepare('UPDATE usuarios SET ultimo_acceso=?,actualizado_en=? WHERE id=?').run(now(),now(),u.id);audit(u.id,'INICIO_SESION','usuarios',u.id);const permisos=db.prepare('SELECT p.clave FROM rol_permisos rp JOIN permisos p ON p.id=rp.permiso_id WHERE rp.rol_id=?').all(u.rol_id).map(x=>x.clave);res.json({token,expires:expiry,user:safeUser(u),permisos});});
+app.get('/api/auth/me',auth,(req,res)=>res.json({user:safeUser(req.user),permisos:db.prepare('SELECT p.clave FROM rol_permisos rp JOIN permisos p ON p.id=rp.permiso_id WHERE rp.rol_id=?').all(req.user.rol_id).map(x=>x.clave)}));
+app.post('/api/auth/logout',auth,(req,res)=>{const h=req.get('authorization')||'';const token=h.replace(/^Bearer /,'')||req.get('x-session-token');db.prepare('DELETE FROM sesiones WHERE token_hash=?').run(tokenHash(token));audit(req.user.id,'CIERRE_SESION','usuarios',req.user.id);res.json({ok:true});});
+app.post('/api/auth/change-password',auth,(req,res)=>{const {actual,nueva}=req.body||{};if(!nueva||String(nueva).length<10)return res.status(400).json({error:'La nueva contraseña debe tener al menos 10 caracteres'});if(!verifyPassword(String(actual||''),req.user.password_hash))return res.status(400).json({error:'La contraseña actual no es correcta'});db.prepare('UPDATE usuarios SET password_hash=?,actualizado_en=? WHERE id=?').run(hashPassword(String(nueva)),now(),req.user.id);audit(req.user.id,'CAMBIO_CONTRASENA','usuarios',req.user.id);res.json({ok:true});});
+
+// Usuarios
+app.get('/api/usuarios',auth,permit('usuarios.gestionar'),(req,res)=>res.json(db.prepare(`SELECT u.id,u.nombre,u.apellidos,u.username,u.activo,u.creado_en,u.actualizado_en,u.ultimo_acceso,r.nombre rol FROM usuarios u JOIN roles r ON r.id=u.rol_id ORDER BY u.apellidos,u.nombre`).all()));
+app.get('/api/roles',auth,permit('usuarios.gestionar'),(req,res)=>res.json(db.prepare('SELECT id,nombre,descripcion FROM roles ORDER BY id').all()));
+app.post('/api/usuarios',auth,permit('usuarios.gestionar'),(req,res)=>{try{const {nombre,apellidos,username,password,rol,activo=true}=req.body||{};if(!nombre||!apellidos||!username||!password||String(password).length<10)return res.status(400).json({error:'Complete los campos y use 10 caracteres como mínimo'});const r=db.prepare('SELECT id FROM roles WHERE nombre=?').get(rol);if(!r)return res.status(400).json({error:'Rol inválido'});const x=db.prepare('INSERT INTO usuarios(nombre,apellidos,username,password_hash,rol_id,activo) VALUES(?,?,?,?,?,?)').run(nombre,apellidos,username,hashPassword(password),r.id,activo?1:0);audit(req.user.id,'CREAR','usuarios',x.lastInsertRowid,username);res.status(201).json({id:x.lastInsertRowid});}catch(e){res.status(400).json({error:e.message.includes('UNIQUE')?'El usuario ya existe':'No se pudo crear el usuario'});}});
+app.put('/api/usuarios/:id',auth,permit('usuarios.gestionar'),(req,res)=>{const uid=id(req.params.id),target=uid&&db.prepare('SELECT * FROM usuarios WHERE id=?').get(uid);if(!target)return res.status(404).json({error:'Usuario no encontrado'});if(uid===req.user.id&&req.body.activo===false)return res.status(400).json({error:'No puede desactivar su cuenta'});const r=req.body.rol&&db.prepare('SELECT id FROM roles WHERE nombre=?').get(req.body.rol);const {nombre,apellidos,activo,password}=req.body;db.prepare('UPDATE usuarios SET nombre=COALESCE(?,nombre),apellidos=COALESCE(?,apellidos),rol_id=COALESCE(?,rol_id),activo=COALESCE(?,activo),password_hash=COALESCE(?,password_hash),actualizado_en=? WHERE id=?').run(nombre||null,apellidos||null,r?.id||null,typeof activo==='boolean'?(activo?1:0):null,password?hashPassword(password):null,now(),uid);audit(req.user.id,'ACTUALIZAR','usuarios',uid);res.json({ok:true});});
+
+// Existing modules: inventory, maintenance, history
+app.get('/api/equipos',auth,permit('inventario.ver'),(req,res)=>res.json(db.prepare('SELECT * FROM equipos ORDER BY nombre_equipo').all()));
+app.get('/api/equipos/:id',auth,permit('inventario.ver'),(req,res)=>{const r=db.prepare('SELECT * FROM equipos WHERE id=?').get(req.params.id);res.status(r?200:404).json(r||{error:'Equipo no encontrado'});});
+const eqFields=['nombre_equipo','tipo_equipo','marca','modelo','numero_serie','codigo_inventario','ubicacion','fecha_adquisicion','estado_operativo','criticidad','frecuencia_uso','riesgo_falla','responsable','observaciones','caracteristicas_tecnicas'];
+app.post('/api/equipos',auth,permit('inventario.editar'),(req,res)=>{const v=eqFields.map(k=>req.body?.[k]??null);if(!v[0]||!v[1])return res.status(400).json({error:'Nombre y tipo son obligatorios'});const r=db.prepare(`INSERT INTO equipos(${eqFields.join(',')}) VALUES(${eqFields.map(()=>'?').join(',')})`).run(...v);audit(req.user.id,'CREAR','equipos',r.lastInsertRowid);res.status(201).json(db.prepare('SELECT * FROM equipos WHERE id=?').get(r.lastInsertRowid));});
+app.put('/api/equipos/:id',auth,permit('inventario.editar'),(req,res)=>{const n=id(req.params.id);if(!n||!db.prepare('SELECT id FROM equipos WHERE id=?').get(n))return res.status(404).json({error:'Equipo no encontrado'});db.prepare(`UPDATE equipos SET ${eqFields.map(x=>x+'=?').join(',')} WHERE id=?`).run(...eqFields.map(k=>req.body?.[k]??null),n);audit(req.user.id,'ACTUALIZAR','equipos',n);res.json(db.prepare('SELECT * FROM equipos WHERE id=?').get(n));});
+app.delete('/api/equipos/:id',auth,permit('inventario.editar'),(req,res)=>{const n=id(req.params.id);db.prepare('DELETE FROM equipos WHERE id=?').run(n);audit(req.user.id,'ELIMINAR','equipos',n);res.json({ok:true});});
+app.get('/api/mantenimientos',auth,permit('mantenimiento.ver'),(req,res)=>res.json(db.prepare(`SELECT m.*,e.nombre_equipo,CASE WHEN m.estado<>'Realizado' AND m.fecha_programada<date('now') THEN 1 ELSE 0 END atrasado FROM mantenimientos m JOIN equipos e ON e.id=m.equipo_id ORDER BY m.fecha_programada DESC`).all()));
+const mFields=['equipo_id','tipo_mantenimiento','fecha_programada','fecha_realizada','descripcion','estado','responsable','observaciones','inicio_intervencion','fin_intervencion','repuestos','prueba_funcional'];
+app.post('/api/mantenimientos',auth,permit('mantenimiento.editar'),(req,res)=>{const v=mFields.map(k=>req.body?.[k]??null);if(!v[0]||!v[1])return res.status(400).json({error:'Equipo y tipo son obligatorios'});const r=db.prepare(`INSERT INTO mantenimientos(${mFields.join(',')}) VALUES(${mFields.map(()=>'?').join(',')})`).run(...v);audit(req.user.id,'CREAR','mantenimientos',r.lastInsertRowid);res.status(201).json({id:r.lastInsertRowid});});
+app.put('/api/mantenimientos/:id',auth,permit('mantenimiento.editar'),(req,res)=>{const n=id(req.params.id);db.prepare(`UPDATE mantenimientos SET ${mFields.map(x=>x+'=?').join(',')} WHERE id=?`).run(...mFields.map(k=>req.body?.[k]??null),n);audit(req.user.id,'ACTUALIZAR','mantenimientos',n);res.json({ok:true});});
+app.delete('/api/mantenimientos/:id',auth,permit('mantenimiento.editar'),(req,res)=>{const n=id(req.params.id);db.prepare('DELETE FROM mantenimientos WHERE id=?').run(n);audit(req.user.id,'ELIMINAR','mantenimientos',n);res.json({ok:true});});
+app.get('/api/historial',auth,permit('historial.ver'),(req,res)=>res.json(db.prepare('SELECT h.*,e.nombre_equipo FROM historial h JOIN equipos e ON e.id=h.equipo_id ORDER BY h.fecha DESC').all()));
+app.get('/api/historial/:equipo_id',auth,permit('historial.ver'),(req,res)=>res.json(db.prepare('SELECT h.*,e.nombre_equipo FROM historial h JOIN equipos e ON e.id=h.equipo_id WHERE h.equipo_id=? ORDER BY h.fecha DESC').all(req.params.equipo_id)));
+app.post('/api/historial',auth,permit('historial.editar'),(req,res)=>{const {equipo_id,fecha,evento,estado_anterior,estado_nuevo,descripcion,responsable}=req.body||{};if(!equipo_id||!fecha||!evento)return res.status(400).json({error:'Equipo, fecha y evento son obligatorios'});const r=db.prepare('INSERT INTO historial(equipo_id,fecha,evento,estado_anterior,estado_nuevo,descripcion,responsable) VALUES(?,?,?,?,?,?,?)').run(equipo_id,fecha,evento,estado_anterior,estado_nuevo,descripcion,responsable||req.user.username);audit(req.user.id,'CREAR','historial',r.lastInsertRowid);res.status(201).json({id:r.lastInsertRowid});});
+
+// GE, basado en criterios explícitos y separado de la criticidad clínica.
+const ge={funcion:[['Equipo de soporte vital',1],['Equipo de diagnóstico',2],['Equipo de tratamiento',3],['Equipo de monitoreo',4]],riesgo:[['Riesgo bajo para el paciente',1],['Riesgo moderado para el paciente',2],['Riesgo alto para el paciente',3],['Riesgo vital o radiológico significativo',4]],mantenimiento:[['Mantenimiento mínimo',1],['Mantenimiento moderado',2],['Mantenimiento frecuente',3],['Mantenimiento complejo',4]]};
+const geExact={
+  funcion:[['Apoyo vital',10],['Cirugía y cuidados intensivos',9],['Fisioterapia y tratamiento',8],['Control de cirugía y cuidados intensivos',7],['Control fisiológico adicional y diagnóstico',6],['Análisis del laboratorio',5],['Accesorios del laboratorio',4],['Computadoras y afines',3],['Relacionados con el paciente y otros',2]],
+  riesgo:[['Riesgo de muerte del paciente',5],['Posible lesión del paciente o el operador',4],['Tratamiento inapropiado o error de diagnóstico',3],['Daño al equipo',2],['Sin riesgo significativo identificado',1]],
+  mantenimiento:[['Importantes: exige calibración y reemplazo de piezas periódicos',5],['Superiores al promedio',4],['Usuales: verificación de funcionamiento y pruebas de seguridad',3],['Inferiores al promedio',2],['Mínimos: inspección visual',1]]
+};
+const geCriterionMatches=(list,label,score)=>list.some(([description,value])=>description===label&&value===score);
+app.get('/api/criticidad/criterios',auth,permit('inventario.ver'),(req,res)=>res.json(geExact));
+app.post('/api/criticidad/evaluaciones',auth,permit('criticidad.editar'),(req,res)=>{const {equipo_id,funcion_puntos,riesgo_puntos,mantenimiento_puntos,funcion_criterio,riesgo_criterio,mantenimiento_criterio,justificacion}=req.body||{};const raw=[funcion_puntos,riesgo_puntos,mantenimiento_puntos];const nums=raw.map(Number);if(!id(equipo_id)||raw.some(v=>v===null||v===undefined||v===''||!Number.isInteger(Number(v)))||nums[0]<2||nums[0]>10||nums[1]<1||nums[1]>5||nums[2]<1||nums[2]>5)return res.status(400).json({error:'Puntuaciones GE inválidas: función 2-10, riesgo y mantenimiento 1-5, solo enteros'});if(!geCriterionMatches(geExact.funcion,funcion_criterio,nums[0])||!geCriterionMatches(geExact.riesgo,riesgo_criterio,nums[1])||!geCriterionMatches(geExact.mantenimiento,mantenimiento_criterio,nums[2]))return res.status(400).json({error:'El criterio y la puntuación no coinciden'});const total=nums.reduce((a,b)=>a+b,0);if(total<4||total>20)return res.status(400).json({error:'El resultado GE debe estar entre 4 y 20 puntos'});const r=db.prepare('INSERT INTO evaluaciones_ge(equipo_id,funcion_puntos,riesgo_puntos,mantenimiento_puntos,funcion_criterio,riesgo_criterio,mantenimiento_criterio,total_ge,justificacion,usuario_id) VALUES(?,?,?,?,?,?,?,?,?,?)').run(equipo_id,...nums,funcion_criterio,riesgo_criterio,mantenimiento_criterio,total,justificacion||null,req.user.id);db.prepare('UPDATE equipos SET ge_funcion_puntos=?,ge_riesgo_puntos=?,ge_mantenimiento_puntos=?,ge_total=? WHERE id=?').run(...nums,total,equipo_id);audit(req.user.id,'EVALUAR_GE','equipos',equipo_id,`GE=${total}`);res.status(201).json({id:r.lastInsertRowid,total_ge:total});});
+app.get('/api/criticidad/evaluaciones',auth,permit('inventario.ver'),(req,res)=>res.json(db.prepare('SELECT g.*,e.nombre_equipo,u.username FROM evaluaciones_ge g JOIN equipos e ON e.id=g.equipo_id LEFT JOIN usuarios u ON u.id=g.usuario_id ORDER BY g.evaluado_en DESC LIMIT 20').all()));
+app.get('/api/criticidad/evaluaciones/:equipo_id',auth,permit('inventario.ver'),(req,res)=>res.json(db.prepare('SELECT g.*,u.username FROM evaluaciones_ge g LEFT JOIN usuarios u ON u.id=g.usuario_id WHERE g.equipo_id=? ORDER BY g.evaluado_en DESC').all(req.params.equipo_id)));
+
+// Datos de medición para MTBF, MTTR y disponibilidad.
+app.post('/api/fallas',auth,permit('mantenimiento.editar'),(req,res)=>{const {equipo_id,fecha_inicio,fecha_fin,descripcion,horas_operacion}=req.body||{};if(!equipo_id||!fecha_inicio||!descripcion)return res.status(400).json({error:'Datos de falla incompletos'});const r=db.prepare('INSERT INTO fallas(equipo_id,fecha_inicio,fecha_fin,descripcion,horas_operacion,usuario_id) VALUES(?,?,?,?,?,?)').run(equipo_id,fecha_inicio,fecha_fin||null,descripcion,horas_operacion??null,req.user.id);audit(req.user.id,'CREAR','fallas',r.lastInsertRowid);res.status(201).json({id:r.lastInsertRowid});});
+app.post('/api/reparaciones',auth,permit('mantenimiento.editar'),(req,res)=>{const {equipo_id,mantenimiento_id,inicio,fin,tecnico,repuestos,prueba_funcional,estado='Pendiente'}=req.body||{};if(!equipo_id||!inicio||!tecnico)return res.status(400).json({error:'Datos de reparación incompletos'});const r=db.prepare('INSERT INTO reparaciones(equipo_id,mantenimiento_id,inicio,fin,tecnico,repuestos,prueba_funcional,estado,usuario_id) VALUES(?,?,?,?,?,?,?,?,?)').run(equipo_id,mantenimiento_id||null,inicio,fin||null,tecnico,repuestos||null,prueba_funcional||null,estado,req.user.id);audit(req.user.id,'CREAR','reparaciones',r.lastInsertRowid);res.status(201).json({id:r.lastInsertRowid});});
+app.post('/api/operacion',auth,permit('mantenimiento.editar'),(req,res)=>{const {equipo_id,periodo_inicio,periodo_fin,horas_operacion}=req.body||{};if(!equipo_id||!periodo_inicio||!periodo_fin||Number(horas_operacion)<0)return res.status(400).json({error:'Registro de operación inválido'});const r=db.prepare('INSERT INTO operacion_equipo(equipo_id,periodo_inicio,periodo_fin,horas_operacion,usuario_id) VALUES(?,?,?,?,?)').run(equipo_id,periodo_inicio,periodo_fin,Number(horas_operacion),req.user.id);audit(req.user.id,'CREAR','operacion_equipo',r.lastInsertRowid);res.status(201).json({id:r.lastInsertRowid});});
+app.post('/api/indisponibilidades',auth,permit('mantenimiento.editar'),(req,res)=>{const {equipo_id,inicio,fin,motivo}=req.body||{};if(!equipo_id||!inicio||!motivo)return res.status(400).json({error:'Datos de indisponibilidad incompletos'});const r=db.prepare('INSERT INTO indisponibilidades(equipo_id,inicio,fin,motivo,usuario_id) VALUES(?,?,?,?,?)').run(equipo_id,inicio,fin||null,motivo,req.user.id);audit(req.user.id,'CREAR','indisponibilidades',r.lastInsertRowid);res.status(201).json({id:r.lastInsertRowid});});
+function indicators(equipoId, from, to){const team=equipoId?' AND equipo_id=?':'';const range=(column)=>`${from?' AND '+column+' >= ?':''}${to?' AND '+column+' <= ?':''}`;const args=(extra=[])=>[...(equipoId?[equipoId]:[]),...(from?[from]:[]),...(to?[to]:[]),...extra];const op=db.prepare(`SELECT COALESCE(SUM(horas_operacion),0) h FROM operacion_equipo WHERE 1=1${team}${range('periodo_inicio')}`).get(...args()).h;const fails=db.prepare(`SELECT COUNT(*) n FROM fallas WHERE 1=1${team}${range('fecha_inicio')}`).get(...args()).n;const reps=db.prepare(`SELECT inicio,fin FROM reparaciones WHERE estado='Finalizado' AND fin IS NOT NULL${team}${range('inicio')}`).all(...args());const downtime=db.prepare(`SELECT inicio,fin FROM indisponibilidades WHERE fin IS NOT NULL${team}${range('inicio')}`).all(...args()).reduce((s,x)=>s+hours(x.inicio,x.fin),0);const repHours=reps.reduce((s,x)=>s+hours(x.inicio,x.fin),0);const p=db.prepare(`SELECT COUNT(*) n FROM mantenimientos WHERE tipo_mantenimiento='Preventivo'${team}${range('fecha_programada')}`).get(...args()).n;const pd=db.prepare(`SELECT COUNT(*) n FROM mantenimientos WHERE tipo_mantenimiento='Preventivo' AND estado='Realizado' AND fecha_realizada<=fecha_programada${team}${range('fecha_programada')}`).get(...args()).n;return {periodo:{desde:from||null,hasta:to||null},horas_operacion:Number(op),fallas:fails,reparaciones:reps.length,horas_reparacion:repHours,horas_indisponibilidad:downtime,mtbf:op&&fails?op/fails:null,mttr:reps.length?repHours/reps.length:null,disponibilidad:op+downtime?op/(op+downtime)*100:null,cumplimiento_preventivo:p?pd/p*100:null};}
+function validDate(value){return !value||/^\d{4}-\d{2}-\d{2}(?:T[^ ]+)?$/.test(value)&&!Number.isNaN(new Date(value).getTime());}
+function validRange(from,to){return validDate(from)&&validDate(to)&&(!from||!to||from<=to);}
+function mergedHours(rows,from,to){const min=from?new Date(from).getTime():-Infinity,max=to?new Date(`${to}T23:59:59.999Z`).getTime():Infinity;const ranges=rows.map(x=>[new Date(x.inicio).getTime(),new Date(x.fin).getTime()]).filter(x=>Number.isFinite(x[0])&&Number.isFinite(x[1])&&x[1]>x[0]).map(x=>[Math.max(x[0],min),Math.min(x[1],max)]).filter(x=>x[1]>x[0]).sort((a,b)=>a[0]-b[0]);let total=0,current=null;for(const range of ranges){if(!current)current=range;else if(range[0]<=current[1])current[1]=Math.max(current[1],range[1]);else{total+=current[1]-current[0];current=range;}}if(current)total+=current[1]-current[0];return total/3600000;}
+function indicatorsExact(equipoId,from,to){const team=equipoId?' AND equipo_id=?':'';const range=column=>`${from?' AND date('+column+') >= date(?)':''}${to?' AND date('+column+') <= date(?)':''}`;const args=()=>[...(equipoId?[equipoId]:[]),...(from?[from]:[]),...(to?[to]:[])];const opRows=db.prepare(`SELECT periodo_inicio,periodo_fin,horas_operacion FROM operacion_equipo WHERE 1=1${team}${range('periodo_inicio')}`).all(...args());const uniqueOp=new Map(opRows.map(x=>[`${x.periodo_inicio}|${x.periodo_fin}|${x.horas_operacion}`,x]));const op=[...uniqueOp.values()].reduce((s,x)=>s+Number(x.horas_operacion||0),0);const failRows=db.prepare(`SELECT DISTINCT fecha_inicio,descripcion FROM fallas WHERE 1=1${team}${range('fecha_inicio')}`).all(...args());const reps=db.prepare(`SELECT DISTINCT inicio,fin,tecnico FROM reparaciones WHERE estado='Finalizado' AND fin IS NOT NULL${team}${range('inicio')}`).all(...args());const down=db.prepare(`SELECT inicio,fin FROM indisponibilidades WHERE fin IS NOT NULL${team}${range('inicio')}`).all(...args());const repHours=reps.reduce((s,x)=>s+hours(x.inicio,x.fin),0);const downtime=mergedHours(down,from,to);const p=db.prepare(`SELECT COUNT(*) n FROM mantenimientos WHERE tipo_mantenimiento='Preventivo'${team}${range('fecha_programada')}`).get(...args()).n;const pd=db.prepare(`SELECT COUNT(*) n FROM mantenimientos WHERE tipo_mantenimiento='Preventivo' AND estado='Realizado' AND fecha_realizada<=fecha_programada${team}${range('fecha_programada')}`).get(...args()).n;return {periodo:{desde:from||null,hasta:to||null},horas_operacion:op,fallas:failRows.length,reparaciones:reps.length,horas_reparacion:repHours,horas_indisponibilidad:downtime,mtbf:op&&failRows.length?op/failRows.length:null,mttr:reps.length?repHours/reps.length:null,disponibilidad:op+downtime?op/(op+downtime)*100:null,cumplimiento_preventivo:p?pd/p*100:null};}
+app.get('/api/indicadores',auth,permit('reportes.ver'),(req,res)=>{const {equipo_id,desde,hasta}=req.query;if(!validRange(desde,hasta))return res.status(400).json({error:'Periodo inválido'});res.json(indicatorsExact(equipo_id||null,desde,hasta));});
+app.get('/api/reportes/resumen',auth,permit('reportes.ver'),(req,res)=>{const {equipo_id,desde,hasta,criticidad}=req.query;if(!validRange(desde,hasta))return res.status(400).json({error:'Periodo inválido'});const clauses=[];const args=[];if(equipo_id){clauses.push('id=?');args.push(equipo_id);}if(criticidad){clauses.push('criticidad=?');args.push(criticidad);}const where=clauses.length?` WHERE ${clauses.join(' AND ')}`:'';const equipos=db.prepare(`SELECT * FROM equipos${where} ORDER BY nombre_equipo`).all(...args);const ids=equipos.map(e=>e.id);const idFilter=ids.length?` AND equipo_id IN (${ids.map(()=>'?').join(',')})`:' AND 1=0';const dateFilter=`${desde?' AND fecha_programada >= ?':''}${hasta?' AND fecha_programada <= ?':''}`;const margs=[...ids,...(desde?[desde]:[]),...(hasta?[hasta]:[])];const count=(sql,extra=[])=>db.prepare(sql).get(...extra).count;const data={total_equipos:equipos.length,equipos_operativos:equipos.filter(e=>e.estado_operativo==='Operativo').length,equipos_mantenimiento:equipos.filter(e=>e.estado_operativo==='En mantenimiento').length,equipos_fuera_servicio:equipos.filter(e=>e.estado_operativo==='Fuera de servicio').length,criticidad_alta:equipos.filter(e=>e.criticidad==='Alta').length,criticidad_media:equipos.filter(e=>e.criticidad==='Media').length,criticidad_baja:equipos.filter(e=>e.criticidad==='Baja').length,mantenimientos_preventivos:count(`SELECT COUNT(*) count FROM mantenimientos WHERE tipo_mantenimiento='Preventivo' AND estado='Realizado'${idFilter}${dateFilter}`,margs),mantenimientos_correctivos:count(`SELECT COUNT(*) count FROM mantenimientos WHERE tipo_mantenimiento='Correctivo' AND estado='Realizado'${idFilter}${dateFilter}`,margs),mantenimientos_pendientes:count(`SELECT COUNT(*) count FROM mantenimientos WHERE estado<>'Realizado'${idFilter}${dateFilter}`,margs),mantenimientos_atrasados:count(`SELECT COUNT(*) count FROM mantenimientos WHERE estado<>'Realizado' AND fecha_programada<date('now')${idFilter}${dateFilter}`,margs),equipos,periodo:{desde:desde||null,hasta:hasta||null},usuario_responsable:req.user.username};res.json({...data,porcentaje_operativos:data.total_equipos?Math.round(data.equipos_operativos/data.total_equipos*100):0,porcentaje_mantenimiento:data.total_equipos?Math.round(data.equipos_mantenimiento/data.total_equipos*100):0,indicadores:savedIndicators(equipo_id||null,desde,hasta)});});
+app.get('/api/reportes/export.csv',auth,permit('reportes.ver'),(req,res)=>{const {equipo_id,desde,hasta,criticidad}=req.query;if(!validRange(desde,hasta))return res.status(400).json({error:'Periodo inválido'});const clauses=[];const args=[];if(equipo_id){clauses.push('id=?');args.push(equipo_id);}if(criticidad){clauses.push('criticidad=?');args.push(criticidad);}const equipos=db.prepare(`SELECT * FROM equipos${clauses.length?' WHERE '+clauses.join(' AND '):''} ORDER BY nombre_equipo`).all(...args);const esc=v=>`"${String(v??'').replace(/"/g,'""')}"`;const lines=[['BioImage Gestión','Reporte de gestión de equipos médicos'],['Fecha de generación',now()],['Periodo',desde||'Todos',hasta||''],['Usuario responsable',req.user.username],[],['Inventario','Equipo','Estado operativo','Criticidad','Ubicación','Responsable']];equipos.forEach(e=>lines.push(['Inventario',e.nombre_equipo,e.estado_operativo,e.criticidad,e.ubicacion,e.responsable]));lines.push([],['Indicadores','Valor'],['MTBF',indicatorsExact(equipo_id||null,desde,hasta).mtbf??'Datos insuficientes'],['MTTR',indicatorsExact(equipo_id||null,desde,hasta).mttr??'Datos insuficientes'],['Disponibilidad operativa',indicatorsExact(equipo_id||null,desde,hasta).disponibilidad??'Datos insuficientes']);res.setHeader('Content-Type','text/csv; charset=utf-8');res.setHeader('Content-Disposition','attachment; filename="bioimage-reporte.csv"');res.send('\ufeff'+lines.map(row=>row.map(esc).join(',')).join('\r\n'));});
+app.get('/api/reportes/export-completo.csv',auth,permit('reportes.ver'),(req,res)=>{const {equipo_id,desde,hasta,criticidad}=req.query;if(!validRange(desde,hasta))return res.status(400).json({error:'Periodo inválido'});const clauses=[];const args=[];if(equipo_id){clauses.push('id=?');args.push(equipo_id);}if(criticidad){clauses.push('criticidad=?');args.push(criticidad);}const equipos=db.prepare(`SELECT * FROM equipos${clauses.length?' WHERE '+clauses.join(' AND '):''} ORDER BY nombre_equipo`).all(...args);const ids=equipos.map(e=>e.id);const maintenance=ids.length?db.prepare(`SELECT m.*,e.nombre_equipo FROM mantenimientos m JOIN equipos e ON e.id=m.equipo_id WHERE m.equipo_id IN (${ids.map(()=>'?').join(',')})${desde?' AND m.fecha_programada>=?':''}${hasta?' AND m.fecha_programada<=?':''}`).all(...ids,...(desde?[desde]:[]),...(hasta?[hasta]:[])):[];const metric=indicatorsExact(equipo_id||null,desde,hasta);const esc=v=>`\"${String(v??'').replace(/\"/g,'\"\"')}\"`;const lines=[['BioImage Gestión','Reporte de gestión de equipos médicos'],['Fecha de generación',now()],['Periodo',desde||'Todos',hasta||''],['Usuario responsable',req.user.username],[],['Inventario','Equipo','Estado operativo','Criticidad','Ubicación','Responsable']];equipos.forEach(e=>lines.push(['Inventario',e.nombre_equipo,e.estado_operativo,e.criticidad,e.ubicacion,e.responsable]));lines.push([],['Mantenimientos','Equipo','Tipo','Fecha programada','Estado','Responsable']);maintenance.forEach(m=>lines.push(['Mantenimiento',m.nombre_equipo,m.tipo_mantenimiento,m.fecha_programada,m.estado,m.responsable]));lines.push([],['Situaciones prioritarias','Equipo','Estado','Criticidad']);equipos.filter(e=>e.estado_operativo==='Fuera de servicio'||e.criticidad==='Alta').forEach(e=>lines.push(['Prioridad',e.nombre_equipo,e.estado_operativo,e.criticidad]));lines.push([],['Indicadores','Valor'],['MTBF',metric.mtbf??'Datos insuficientes'],['MTTR',metric.mttr??'Datos insuficientes'],['Disponibilidad operativa',metric.disponibilidad??'Datos insuficientes']);res.setHeader('Content-Type','text/csv; charset=utf-8');res.setHeader('Content-Disposition','attachment; filename="bioimage-reporte.csv"');res.send('\ufeff'+lines.map(row=>row.map(esc).join(',')).join('\r\n'));});
+app.get('/api/reportes/detalle',auth,permit('reportes.ver'),(req,res)=>{const {equipo_id,desde,hasta}=req.query;if(!validRange(desde,hasta))return res.status(400).json({error:'Periodo inválido'});const clauses=[];const args=[];if(equipo_id){clauses.push('m.equipo_id=?');args.push(equipo_id);}if(desde){clauses.push('m.fecha_programada>=?');args.push(desde);}if(hasta){clauses.push('m.fecha_programada<=?');args.push(hasta);}const maintenance=db.prepare(`SELECT m.*,e.nombre_equipo FROM mantenimientos m JOIN equipos e ON e.id=m.equipo_id${clauses.length?' WHERE '+clauses.join(' AND '):''} ORDER BY m.fecha_programada`).all(...args);const priorities=db.prepare("SELECT id,nombre_equipo,estado_operativo,criticidad FROM equipos WHERE estado_operativo='Fuera de servicio' OR criticidad='Alta'").all();res.json({maintenance,priorities});});
+app.post('/api/respaldos',auth,permit('seguridad.respaldar'),(req,res)=>{fs.mkdirSync(BACKUP_DIR,{recursive:true});const file=`biomedical-${new Date().toISOString().replace(/[:.]/g,'-')}.db`;fs.copyFileSync(DB_PATH,path.join(BACKUP_DIR,file));audit(req.user.id,'RESPALDO','base_datos',null,file);res.status(201).json({archivo:file});});
+app.get('/api/auditoria',auth,permit('usuarios.gestionar'),(req,res)=>res.json(db.prepare('SELECT a.*,u.username FROM auditoria a LEFT JOIN usuarios u ON u.id=a.usuario_id ORDER BY a.creado_en DESC LIMIT 200').all()));
+
+function savedIndicators(equipoId,desde,hasta){if(!equipoId)return {sin_datos:true,mtbf:null,mttr:null,disponibilidad:null,cumplimiento_preventivo:null};let sql='SELECT * FROM calculos_indicadores WHERE equipo_id=?';const args=[equipoId];if(desde){sql+=' AND desde=?';args.push(desde);}if(hasta){sql+=' AND hasta=?';args.push(hasta);}sql+=' ORDER BY id DESC LIMIT 1';const row=db.prepare(sql).get(...args);if(!row)return {sin_datos:true,mtbf:null,mttr:null,disponibilidad:null,cumplimiento_preventivo:null};return {sin_datos:false,mtbf:row.mtbf,mttr:row.mttr,disponibilidad:row.disponibilidad,cumplimiento_preventivo:row.cumplimiento,horas_operacion:row.horas_operacion,fallas:row.fallas,horas_reparacion:row.horas_reparacion,reparaciones:row.reparaciones,preventivos_programados:row.preventivos_programados,preventivos_realizados:row.preventivos_realizados,desde:row.desde,hasta:row.hasta};}
+function computeIndicadores(body){const horas=plain(body?.horas_operacion),fallas=whole(body?.fallas),horasRep=plain(body?.horas_reparacion),reps=whole(body?.reparaciones),prog=whole(body?.preventivos_programados),real=whole(body?.preventivos_realizados);if([horas,fallas,horasRep,reps,prog,real].some(n=>n===null))return {error:'Complete todos los números. No se aceptan vacíos ni negativos.'};if(fallas===0)return {error:'El número de fallas debe ser mayor que 0. No se puede dividir entre cero.'};if(reps===0)return {error:'El número de reparaciones debe ser mayor que 0. No se puede dividir entre cero.'};if(prog===0)return {error:'Los mantenimientos programados deben ser mayor que 0. No se puede dividir entre cero.'};if(real>prog)return {error:'Los mantenimientos realizados no pueden superar a los programados.'};const mtbf=horas/fallas,mttr=horasRep/reps;if(mtbf+mttr===0)return {error:'MTBF y MTTR no pueden sumar cero.'};return {horas_operacion:horas,fallas,horas_reparacion:horasRep,reparaciones:reps,preventivos_programados:prog,preventivos_realizados:real,mtbf,mttr,disponibilidad:(mtbf/(mtbf+mttr))*100,cumplimiento:(real/prog)*100};}
+function whole(value){if(value===''||value===null||value===undefined)return null;const n=Number(value);return Number.isInteger(n)&&n>=0&&n<=10000?n:null;}
+function plain(value){if(value===''||value===null||value===undefined)return null;const n=Number(value);return Number.isFinite(n)&&n>=0&&n<=100000?n:null;}
+app.post('/api/indicadores/cargar',auth,permit('mantenimiento.editar'),(req,res)=>{
+  const equipoId=id(req.body?.equipo_id);
+  if(!equipoId||!db.prepare('SELECT id FROM equipos WHERE id=?').get(equipoId))return res.status(400).json({error:'Seleccione un equipo'});
+  const hoy=new Date().toISOString().slice(0,10);
+  const desde=String(req.body?.desde||hoy).slice(0,10);
+  const hasta=String(req.body?.hasta||desde).slice(0,10);
+  if(!validRange(desde,hasta))return res.status(400).json({error:'Periodo inválido'});
+  const horasOp=plain(req.body?.horas_operacion),horasRep=plain(req.body?.horas_reparacion),horasDown=plain(req.body?.horas_indisponibilidad);
+  const fallasN=whole(req.body?.fallas),repsN=whole(req.body?.reparaciones),prevP=whole(req.body?.preventivos_programados),prevC=whole(req.body?.preventivos_cumplidos);
+  if([horasOp,horasRep,horasDown,fallasN,repsN,prevP,prevC].some(n=>n===null))return res.status(400).json({error:'Complete todos los números. Las cantidades van de 0 a 200.'});
+  if(prevC>prevP)return res.status(400).json({error:'Los preventivos cumplidos no pueden superar a los programados'});
+  if(repsN===0&&horasRep>0)return res.status(400).json({error:'Si escribe horas de reparación, ponga al menos 1 reparación'});
+  db.prepare('INSERT INTO operacion_equipo(equipo_id,periodo_inicio,periodo_fin,horas_operacion,usuario_id) VALUES(?,?,?,?,?)').run(equipoId,desde,hasta,horasOp,req.user.id);
+  const insertFalla=db.prepare('INSERT INTO fallas(equipo_id,fecha_inicio,descripcion,usuario_id) VALUES(?,?,?,?)');
+  for(let i=1;i<=fallasN;i++)insertFalla.run(equipoId,desde,`Falla ${i} cargada para MTBF`,req.user.id);
+  const insertRep=db.prepare("INSERT INTO reparaciones(equipo_id,inicio,fin,tecnico,estado,usuario_id) VALUES(?,?,?,?, 'Finalizado', ?)");
+  const each=repsN?horasRep/repsN:0;
+  for(let i=1;i<=repsN;i++){const inicio=new Date(`${desde}T12:00:00.000Z`).getTime()+i*60000;insertRep.run(equipoId,new Date(inicio).toISOString(),new Date(inicio+each*3600000).toISOString(),`${req.user.username}-${i}`,req.user.id);}
+  if(horasDown>0){const inicio=`${desde}T08:00:00.000Z`;db.prepare('INSERT INTO indisponibilidades(equipo_id,inicio,fin,motivo,usuario_id) VALUES(?,?,?,?,?)').run(equipoId,inicio,new Date(new Date(inicio).getTime()+horasDown*3600000).toISOString(),'Horas fuera de servicio cargadas para disponibilidad',req.user.id);}
+  const insertM=db.prepare('INSERT INTO mantenimientos(equipo_id,tipo_mantenimiento,fecha_programada,fecha_realizada,descripcion,estado,responsable) VALUES(?,?,?,?,?,?,?)');
+  for(let i=1;i<=prevP;i++){const done=i<=prevC;insertM.run(equipoId,'Preventivo',desde,done?desde:null,`Preventivo ${i} cargado para cumplimiento`,done?'Realizado':'Pendiente',req.user.username);}
+  audit(req.user.id,'CARGAR_INDICADORES','equipos',equipoId,`${desde} a ${hasta}`);
+  res.status(201).json({ok:true,desde,hasta,indicadores:indicatorsExact(equipoId,desde,hasta)});
 });
-
-// Obtener un equipo por ID
-app.get('/api/equipos/:id', (req, res) => {
-  try {
-    const equipo = db.prepare('SELECT * FROM equipos WHERE id = ?').get(req.params.id);
-    if (!equipo) return res.status(404).json({ error: 'Equipo no encontrado' });
-    res.json(equipo);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
+app.post('/api/indicadores/registro',auth,permit('indicadores.editar'),(req,res)=>{
+  const equipoId=id(req.body?.equipo_id);
+  const equipo=equipoId&&db.prepare('SELECT id,nombre_equipo FROM equipos WHERE id=?').get(equipoId);
+  if(!equipo)return res.status(400).json({error:'Seleccione un equipo'});
+  const desde=String(req.body?.desde||'').slice(0,10),hasta=String(req.body?.hasta||'').slice(0,10);
+  if(!validRange(desde,hasta)||!desde||!hasta)return res.status(400).json({error:'Indique un periodo válido'});
+  const calc=computeIndicadores(req.body);
+  if(calc.error)return res.status(400).json(calc);
+  const r=db.prepare('INSERT INTO calculos_indicadores(equipo_id,desde,hasta,horas_operacion,fallas,horas_reparacion,reparaciones,mtbf,mttr,disponibilidad,preventivos_programados,preventivos_realizados,cumplimiento,usuario_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(equipoId,desde,hasta,calc.horas_operacion,calc.fallas,calc.horas_reparacion,calc.reparaciones,calc.mtbf,calc.mttr,calc.disponibilidad,calc.preventivos_programados,calc.preventivos_realizados,calc.cumplimiento,req.user.id);
+  audit(req.user.id,'GUARDAR_INDICADORES','equipos',equipoId,`MTBF ${calc.mtbf}`);
+  res.status(201).json({ok:true,id:r.lastInsertRowid,nombre_equipo:equipo.nombre_equipo,desde,hasta,...calc,cumplimiento_preventivo:calc.cumplimiento});
 });
+app.get('/api/indicadores/historial',auth,permit('reportes.ver'),(req,res)=>{const equipoId=id(req.query.equipo_id);const rows=db.prepare(`SELECT c.*,e.nombre_equipo,u.username FROM calculos_indicadores c JOIN equipos e ON e.id=c.equipo_id LEFT JOIN usuarios u ON u.id=c.usuario_id ${equipoId?'WHERE c.equipo_id=?':''} ORDER BY c.id DESC LIMIT 30`).all(...(equipoId?[equipoId]:[]));res.json(rows);});
+const reporteEstados=['Pendiente','En revisión','En mantenimiento','Resuelto'];
+// Normaliza el estado con tilde para clientes UTF-8 aunque existan datos históricos con otra codificación.
+reporteEstados.push('En revisi'+String.fromCharCode(243)+'n');
+app.get('/api/reportes-falla/equipos',auth,permit('falla.reportar'),(req,res)=>res.json(db.prepare('SELECT id,nombre_equipo,codigo_inventario,ubicacion FROM equipos ORDER BY nombre_equipo').all()));
+app.get('/api/reportes-falla',auth,(req,res,next)=>{if(!getUser(req))return res.status(401).json({error:'Autenticación requerida'});req.user=getUser(req);const gestionar=db.prepare('SELECT 1 FROM rol_permisos rp JOIN permisos p ON p.id=rp.permiso_id WHERE rp.rol_id=? AND p.clave=?').get(req.user.rol_id,'reportes.gestionar');const reportar=db.prepare('SELECT 1 FROM rol_permisos rp JOIN permisos p ON p.id=rp.permiso_id WHERE rp.rol_id=? AND p.clave=?').get(req.user.rol_id,'falla.reportar');if(!gestionar&&!reportar)return res.status(403).json({error:'No tiene permiso para esta acción'});const rows=db.prepare(`SELECT r.*,e.nombre_equipo,u.username FROM reportes_falla r JOIN equipos e ON e.id=r.equipo_id LEFT JOIN usuarios u ON u.id=r.usuario_id ${gestionar?'':'WHERE r.usuario_id=?'} ORDER BY r.id DESC LIMIT 50`).all(...(gestionar?[]:[req.user.id]));res.json(rows);});
+app.post('/api/reportes-falla',auth,permit('falla.reportar'),(req,res)=>{const equipoId=id(req.body?.equipo_id);const equipo=equipoId&&db.prepare('SELECT id,nombre_equipo,codigo_inventario,ubicacion FROM equipos WHERE id=?').get(equipoId);if(!equipo)return res.status(400).json({error:'Seleccione el equipo'});const descripcion=String(req.body?.descripcion||'').trim();const area=String(req.body?.area||equipo.ubicacion||'').trim();const urgencia=String(req.body?.urgencia||'');const observaciones=String(req.body?.observaciones||'').trim();const fecha=String(req.body?.fecha_hora||'').trim();if(descripcion.length<8)return res.status(400).json({error:'Describa lo que observó, por ejemplo: la pantalla comenzó a parpadear'});if(!area)return res.status(400).json({error:'Indique el área o servicio'});if(!['baja','media','alta','crítica'].includes(urgencia))return res.status(400).json({error:'Seleccione la urgencia'});if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(fecha))return res.status(400).json({error:'Indique fecha y hora'});const r=db.prepare('INSERT INTO reportes_falla(codigo,equipo_id,codigo_equipo,area,fecha_hora,descripcion,urgencia,observaciones,estado,usuario_id,actualizado_en) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run('TMP',equipoId,equipo.codigo_inventario||'',area,fecha,descripcion,urgencia,observaciones||null,'Pendiente',req.user.id,now());const codigo=`RF-${String(r.lastInsertRowid).padStart(4,'0')}`;db.prepare('UPDATE reportes_falla SET codigo=? WHERE id=?').run(codigo,r.lastInsertRowid);audit(req.user.id,'REPORTAR_FALLA','reportes_falla',r.lastInsertRowid,codigo);res.status(201).json({id:r.lastInsertRowid,codigo,estado:'Pendiente',nombre_equipo:equipo.nombre_equipo});});
+app.patch('/api/reportes-falla/:id',auth,permit('reportes.gestionar'),(req,res)=>{const n=id(req.params.id);const row=n&&db.prepare('SELECT * FROM reportes_falla WHERE id=?').get(n);if(!row)return res.status(404).json({error:'Reporte no encontrado'});const estado=req.body?.estado;if(estado){if(!reporteEstados.includes(estado))return res.status(400).json({error:'Estado inválido'});db.prepare('UPDATE reportes_falla SET estado=?,actualizado_en=? WHERE id=?').run(estado,now(),n);audit(req.user.id,'ESTADO_REPORTE','reportes_falla',n,estado);}if(req.body?.confirmar_falla&&!row.falla_confirmada){db.prepare('INSERT INTO fallas(equipo_id,fecha_inicio,descripcion,usuario_id) VALUES(?,?,?,?)').run(row.equipo_id,String(row.fecha_hora).slice(0,10),`Falla confirmada ${row.codigo}: ${row.descripcion}`,req.user.id);db.prepare('UPDATE reportes_falla SET falla_confirmada=1,actualizado_en=? WHERE id=?').run(now(),n);audit(req.user.id,'CONFIRMAR_FALLA','reportes_falla',n,row.codigo);}res.json(db.prepare('SELECT r.*,e.nombre_equipo FROM reportes_falla r JOIN equipos e ON e.id=r.equipo_id WHERE r.id=?').get(n));});
 
-// Crear un nuevo equipo
-app.post('/api/equipos', (req, res) => {
-  try {
-    const {
-      nombre_equipo, tipo_equipo, marca, modelo, numero_serie, ubicacion,
-      fecha_adquisicion, estado_operativo, criticidad, frecuencia_uso,
-      riesgo_falla, responsable, observaciones
-    } = req.body;
-
-    const result = db.prepare(`
-      INSERT INTO equipos (
-        nombre_equipo, tipo_equipo, marca, modelo, numero_serie, ubicacion,
-        fecha_adquisicion, estado_operativo, criticidad, frecuencia_uso,
-        riesgo_falla, responsable, observaciones
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      nombre_equipo, tipo_equipo, marca, modelo, numero_serie, ubicacion,
-      fecha_adquisicion, estado_operativo, criticidad, frecuencia_uso,
-      riesgo_falla, responsable, observaciones
-    );
-
-    const nuevo = db.prepare('SELECT * FROM equipos WHERE id = ?').get(result.lastInsertRowid);
-    res.status(201).json(nuevo);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Actualizar un equipo existente
-app.put('/api/equipos/:id', (req, res) => {
-  try {
-    const {
-      nombre_equipo, tipo_equipo, marca, modelo, numero_serie, ubicacion,
-      fecha_adquisicion, estado_operativo, criticidad, frecuencia_uso,
-      riesgo_falla, responsable, observaciones
-    } = req.body;
-
-    const existe = db.prepare('SELECT id FROM equipos WHERE id = ?').get(req.params.id);
-    if (!existe) return res.status(404).json({ error: 'Equipo no encontrado' });
-
-    db.prepare(`
-      UPDATE equipos SET
-        nombre_equipo = ?, tipo_equipo = ?, marca = ?, modelo = ?,
-        numero_serie = ?, ubicacion = ?, fecha_adquisicion = ?,
-        estado_operativo = ?, criticidad = ?, frecuencia_uso = ?,
-        riesgo_falla = ?, responsable = ?, observaciones = ?
-      WHERE id = ?
-    `).run(
-      nombre_equipo, tipo_equipo, marca, modelo, numero_serie, ubicacion,
-      fecha_adquisicion, estado_operativo, criticidad, frecuencia_uso,
-      riesgo_falla, responsable, observaciones, req.params.id
-    );
-
-    const actualizado = db.prepare('SELECT * FROM equipos WHERE id = ?').get(req.params.id);
-    res.json(actualizado);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Eliminar un equipo
-app.delete('/api/equipos/:id', (req, res) => {
-  try {
-    const existe = db.prepare('SELECT id FROM equipos WHERE id = ?').get(req.params.id);
-    if (!existe) return res.status(404).json({ error: 'Equipo no encontrado' });
-
-    db.prepare('DELETE FROM equipos WHERE id = ?').run(req.params.id);
-    res.json({ mensaje: 'Equipo eliminado correctamente' });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// =============================================
-// API REST - MANTENIMIENTOS
-// =============================================
-
-// Obtener todos los mantenimientos (con nombre del equipo)
-app.get('/api/mantenimientos', (req, res) => {
-  try {
-    const mantenimientos = db.prepare(`
-      SELECT m.*, e.nombre_equipo
-      FROM mantenimientos m
-      JOIN equipos e ON m.equipo_id = e.id
-      ORDER BY m.fecha_programada DESC
-    `).all();
-    res.json(mantenimientos);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Obtener un mantenimiento por ID
-app.get('/api/mantenimientos/:id', (req, res) => {
-  try {
-    const mant = db.prepare(`
-      SELECT m.*, e.nombre_equipo
-      FROM mantenimientos m
-      JOIN equipos e ON m.equipo_id = e.id
-      WHERE m.id = ?
-    `).get(req.params.id);
-    if (!mant) return res.status(404).json({ error: 'Mantenimiento no encontrado' });
-    res.json(mant);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Crear un nuevo mantenimiento
-app.post('/api/mantenimientos', (req, res) => {
-  try {
-    const {
-      equipo_id, tipo_mantenimiento, fecha_programada, fecha_realizada,
-      descripcion, estado, responsable, observaciones
-    } = req.body;
-
-    const result = db.prepare(`
-      INSERT INTO mantenimientos (
-        equipo_id, tipo_mantenimiento, fecha_programada, fecha_realizada,
-        descripcion, estado, responsable, observaciones
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      equipo_id, tipo_mantenimiento, fecha_programada, fecha_realizada,
-      descripcion, estado, responsable, observaciones
-    );
-
-    const nuevo = db.prepare(`
-      SELECT m.*, e.nombre_equipo
-      FROM mantenimientos m
-      JOIN equipos e ON m.equipo_id = e.id
-      WHERE m.id = ?
-    `).get(result.lastInsertRowid);
-
-    res.status(201).json(nuevo);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Actualizar un mantenimiento
-app.put('/api/mantenimientos/:id', (req, res) => {
-  try {
-    const {
-      equipo_id, tipo_mantenimiento, fecha_programada, fecha_realizada,
-      descripcion, estado, responsable, observaciones
-    } = req.body;
-
-    const existe = db.prepare('SELECT id FROM mantenimientos WHERE id = ?').get(req.params.id);
-    if (!existe) return res.status(404).json({ error: 'Mantenimiento no encontrado' });
-
-    db.prepare(`
-      UPDATE mantenimientos SET
-        equipo_id = ?, tipo_mantenimiento = ?, fecha_programada = ?,
-        fecha_realizada = ?, descripcion = ?, estado = ?,
-        responsable = ?, observaciones = ?
-      WHERE id = ?
-    `).run(
-      equipo_id, tipo_mantenimiento, fecha_programada, fecha_realizada,
-      descripcion, estado, responsable, observaciones, req.params.id
-    );
-
-    const actualizado = db.prepare(`
-      SELECT m.*, e.nombre_equipo
-      FROM mantenimientos m
-      JOIN equipos e ON m.equipo_id = e.id
-      WHERE m.id = ?
-    `).get(req.params.id);
-
-    res.json(actualizado);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Eliminar un mantenimiento
-app.delete('/api/mantenimientos/:id', (req, res) => {
-  try {
-    const existe = db.prepare('SELECT id FROM mantenimientos WHERE id = ?').get(req.params.id);
-    if (!existe) return res.status(404).json({ error: 'Mantenimiento no encontrado' });
-
-    db.prepare('DELETE FROM mantenimientos WHERE id = ?').run(req.params.id);
-    res.json({ mensaje: 'Mantenimiento eliminado correctamente' });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// =============================================
-// API REST - HISTORIAL TÉCNICO
-// =============================================
-
-// Obtener todo el historial (con nombre del equipo)
-app.get('/api/historial', (req, res) => {
-  try {
-    const historial = db.prepare(`
-      SELECT h.*, e.nombre_equipo
-      FROM historial h
-      JOIN equipos e ON h.equipo_id = e.id
-      ORDER BY h.fecha DESC
-    `).all();
-    res.json(historial);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Obtener historial de un equipo específico
-app.get('/api/historial/:equipo_id', (req, res) => {
-  try {
-    const historial = db.prepare(`
-      SELECT h.*, e.nombre_equipo
-      FROM historial h
-      JOIN equipos e ON h.equipo_id = e.id
-      WHERE h.equipo_id = ?
-      ORDER BY h.fecha DESC
-    `).all(req.params.equipo_id);
-    res.json(historial);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Registrar un nuevo evento en el historial
-app.post('/api/historial', (req, res) => {
-  try {
-    const { equipo_id, fecha, evento, estado_anterior, estado_nuevo, descripcion, responsable } = req.body;
-
-    const result = db.prepare(`
-      INSERT INTO historial (
-        equipo_id, fecha, evento, estado_anterior, estado_nuevo, descripcion, responsable
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(equipo_id, fecha, evento, estado_anterior, estado_nuevo, descripcion, responsable);
-
-    const nuevo = db.prepare(`
-      SELECT h.*, e.nombre_equipo
-      FROM historial h
-      JOIN equipos e ON h.equipo_id = e.id
-      WHERE h.id = ?
-    `).get(result.lastInsertRowid);
-
-    res.status(201).json(nuevo);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// =============================================
-// API REST - REPORTES
-// =============================================
-
-app.get('/api/reportes/resumen', (req, res) => {
-  try {
-    const total = db.prepare('SELECT COUNT(*) as count FROM equipos').get().count;
-    const operativos = db.prepare("SELECT COUNT(*) as count FROM equipos WHERE estado_operativo = 'Operativo'").get().count;
-    const mantenimiento = db.prepare("SELECT COUNT(*) as count FROM equipos WHERE estado_operativo = 'En mantenimiento'").get().count;
-    const fueraServicio = db.prepare("SELECT COUNT(*) as count FROM equipos WHERE estado_operativo = 'Fuera de servicio'").get().count;
-    const criticidadAlta = db.prepare("SELECT COUNT(*) as count FROM equipos WHERE criticidad = 'Alta'").get().count;
-    const criticidadMedia = db.prepare("SELECT COUNT(*) as count FROM equipos WHERE criticidad = 'Media'").get().count;
-    const criticidadBaja = db.prepare("SELECT COUNT(*) as count FROM equipos WHERE criticidad = 'Baja'").get().count;
-    const mantPreventivos = db.prepare("SELECT COUNT(*) as count FROM mantenimientos WHERE tipo_mantenimiento = 'Preventivo' AND estado = 'Realizado'").get().count;
-    const mantCorrectivos = db.prepare("SELECT COUNT(*) as count FROM mantenimientos WHERE tipo_mantenimiento = 'Correctivo' AND estado = 'Realizado'").get().count;
-    const mantPendientes = db.prepare("SELECT COUNT(*) as count FROM mantenimientos WHERE estado = 'Pendiente'").get().count;
-
-    const equipos = db.prepare('SELECT * FROM equipos ORDER BY nombre_equipo').all();
-
-    res.json({
-      total_equipos: total,
-      equipos_operativos: operativos,
-      equipos_mantenimiento: mantenimiento,
-      equipos_fuera_servicio: fueraServicio,
-      porcentaje_operativos: total > 0 ? Math.round((operativos / total) * 100) : 0,
-      porcentaje_mantenimiento: total > 0 ? Math.round((mantenimiento / total) * 100) : 0,
-      criticidad_alta: criticidadAlta,
-      criticidad_media: criticidadMedia,
-      criticidad_baja: criticidadBaja,
-      mantenimientos_preventivos: mantPreventivos,
-      mantenimientos_correctivos: mantCorrectivos,
-      mantenimientos_pendientes: mantPendientes,
-      equipos
-    });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Ruta principal: servir la aplicación SPA
-app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
-});
-
-// Iniciar el servidor (0.0.0.0 permite acceso desde el celular en la misma red WiFi)
-const os = require('os');
-
-function getLocalIP() {
-  const interfaces = os.networkInterfaces();
-  for (const name of Object.keys(interfaces)) {
-    for (const iface of interfaces[name]) {
-      if (iface.family === 'IPv4' && !iface.internal) {
-        return iface.address;
-      }
-    }
-  }
-  return 'localhost';
-}
-
-app.listen(PORT, '0.0.0.0', () => {
-  const localIP = getLocalIP();
-  console.log('');
-  console.log('🏥 ============================================');
-  console.log('   BioImage Gestión - Servidor iniciado');
-  console.log('============================================');
-  console.log(`   💻 En este PC:     http://localhost:${PORT}`);
-  console.log(`   📱 En tu celular:  http://${localIP}:${PORT}`);
-  console.log('   (Celular y PC deben estar en la misma WiFi)');
-  console.log('============================================');
-  console.log('');
-});
+app.use('/api',(err,req,res,next)=>{console.error(err);res.status(500).json({error:'Error interno del servidor'});});
+app.get('*',(req,res)=>res.sendFile(path.join(__dirname,'..','public','index.html')));
+function ensureDemoUsers(){const file=path.join(__dirname,'demo-credentials.local.json');let a;if(fs.existsSync(file)){a=JSON.parse(fs.readFileSync(file,'utf8'));}else{a=[['Ingrid','Cruz Soruco','gestion.demo',crypto.randomBytes(12).toString('base64url'),'gestion'],['Luis','Herrera','tecnico.demo',crypto.randomBytes(12).toString('base64url'),'tecnico'],['Maria','Gomez','supervisor.demo',crypto.randomBytes(12).toString('base64url'),'supervisor']];fs.writeFileSync(file,JSON.stringify(a,null,2),'utf8');}const i=db.prepare('INSERT OR IGNORE INTO usuarios(nombre,apellidos,username,password_hash,rol_id) VALUES(?,?,?,?,(SELECT id FROM roles WHERE nombre=?))');a.forEach(x=>i.run(x[0],x[1],x[2],hashPassword(x[3]),x[4]));const nursePass='Enfermeria2026';const nurse=db.prepare('SELECT id FROM usuarios WHERE username=?').get('enfermeria');if(!nurse){db.prepare('INSERT INTO usuarios(nombre,apellidos,username,password_hash,rol_id) VALUES(?,?,?,?,(SELECT id FROM roles WHERE nombre=?))').run('Ana','Quispe','enfermeria',hashPassword(nursePass),'enfermeria');}else{db.prepare('UPDATE usuarios SET password_hash=?,rol_id=(SELECT id FROM roles WHERE nombre=?),activo=1 WHERE username=?').run(hashPassword(nursePass),'enfermeria','enfermeria');}}
+ensureDemoUsers();
+app.listen(PORT,'0.0.0.0',()=>{console.log(`BioImage Gestión iniciado en http://localhost:${PORT}`);console.log(`Acceso en red: http://${localIP()}:${PORT}`);});
+function localIP(){for(const xs of Object.values(os.networkInterfaces()))for(const x of xs)if(x.family==='IPv4'&&!x.internal)return x.address;return'localhost';}

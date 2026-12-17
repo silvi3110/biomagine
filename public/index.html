@@ -30,29 +30,37 @@
       </div>
     </div>
     <nav class="sidebar-nav">
-      <button class="nav-item active" data-section="dashboard">
+      <button class="nav-item active" data-section="dashboard" data-permission="inventario.ver">
         <span class="nav-icon" data-icon="dashboard"></span>
         <span>Inicio</span>
       </button>
-      <button class="nav-item" data-section="inventario">
+      <button class="nav-item" data-section="inventario" data-permission="inventario.ver">
         <span class="nav-icon" data-icon="inventory"></span>
         <span>Inventario</span>
       </button>
-      <button class="nav-item" data-section="mantenimientos">
+      <button class="nav-item" data-section="mantenimientos" data-permission="mantenimiento.ver">
         <span class="nav-icon" data-icon="wrench"></span>
         <span>Mantenimientos</span>
       </button>
-      <button class="nav-item" data-section="historial">
+      <button class="nav-item" data-section="historial" data-permission="historial.ver">
         <span class="nav-icon" data-icon="clipboard"></span>
         <span>Historial</span>
       </button>
-      <button class="nav-item" data-section="reportes">
+      <button class="nav-item" data-section="reportes" data-permission="reportes.ver">
         <span class="nav-icon" data-icon="chart"></span>
         <span>Reportes</span>
       </button>
-      <button class="nav-item" data-section="beneficios">
+      <button class="nav-item" data-section="criticidad" data-permission="inventario.ver">
         <span class="nav-icon" data-icon="sparkles"></span>
-        <span>Beneficios</span>
+        <span>Criticidad y riesgo</span>
+      </button>
+      <button class="nav-item" data-section="reportar" data-permission="falla.reportar">
+        <span class="nav-icon" data-icon="alertCircle"></span>
+        <span>Reportar falla</span>
+      </button>
+      <button class="nav-item" data-section="usuarios" data-permission="usuarios.gestionar">
+        <span class="nav-icon" data-icon="users"></span>
+        <span>Usuarios</span>
       </button>
     </nav>
     <div class="sidebar-footer">
@@ -157,7 +165,7 @@
             <option value="Baja">Baja</option>
           </select>
         </div>
-        <button class="btn btn-primary" id="btnNuevoEquipo">
+        <button class="btn btn-primary" id="btnNuevoEquipo" data-permission="inventario.editar">
           <span data-icon="plus" data-icon-size="18"></span>
           Agregar equipo
         </button>
@@ -178,7 +186,7 @@
             <option value="">Todos los equipos</option>
           </select>
         </div>
-        <button class="btn btn-primary" id="btnNuevoMantenimiento">
+        <button class="btn btn-primary" id="btnNuevoMantenimiento" data-permission="mantenimiento.editar">
           <span data-icon="plus" data-icon-size="18"></span>
           Registrar mantenimiento
         </button>
@@ -212,18 +220,65 @@
 
     <!-- REPORTES -->
     <section class="section" id="section-reportes">
+      <div class="card formula-card no-print" data-permission="reportes.ver">
+        <h3 class="card-title-inline">Registro y cálculo de indicadores</h3>
+        <p>Elija el equipo y el periodo, escriba las variables y pulse Calcular. El resultado aparece enseguida. Guardar resultado lo deja en la base de datos y actualiza las tarjetas.</p>
+        <form id="formIndicadores" class="indicator-form">
+          <div class="indicator-shared">
+            <label>Equipo biomédico<select id="indEquipo" required><option value="">Seleccionar equipo...</option></select></label>
+            <label>Desde<input type="date" id="indDesde" required></label>
+            <label>Hasta<input type="date" id="indHasta" required></label>
+          </div>
+          <div class="indicator-grid">
+            <fieldset>
+              <legend>MTBF · tiempo medio entre fallas</legend>
+              <p>MTBF = tiempo total de operación / número de fallas</p>
+              <label>Tiempo total de operación (horas)<input type="number" id="indHoras" min="0" step="0.01" required></label>
+              <label>Número de fallas registradas<input type="number" id="indFallas" min="0" step="1" required></label>
+            </fieldset>
+            <fieldset>
+              <legend>MTTR · tiempo medio de reparación</legend>
+              <p>MTTR = tiempo total de reparación / número de reparaciones</p>
+              <label>Tiempo total de reparación (horas)<input type="number" id="indHorasRep" min="0" step="0.01" required></label>
+              <label>Número de reparaciones realizadas<input type="number" id="indReps" min="0" step="1" required></label>
+            </fieldset>
+            <fieldset>
+              <legend>Disponibilidad operativa</legend>
+              <p>Disponibilidad = (MTBF / (MTBF + MTTR)) × 100. Usa los valores de arriba.</p>
+            </fieldset>
+            <fieldset>
+              <legend>Cumplimiento preventivo</legend>
+              <p>Cumplimiento = (realizados / programados) × 100</p>
+              <label>Preventivos programados<input type="number" id="indPrevP" min="0" step="1" required></label>
+              <label>Preventivos realizados<input type="number" id="indPrevC" min="0" step="1" required></label>
+            </fieldset>
+          </div>
+          <div class="indicator-actions">
+            <button class="btn btn-secondary" type="button" id="btnCalcularIndicadores">Calcular</button>
+            <button class="btn btn-primary" type="submit">Guardar resultado</button>
+            <button class="btn btn-secondary" type="button" id="btnLimpiarIndicadores">Limpiar formulario</button>
+          </div>
+          <p id="indMensaje" class="ind-message" role="status"></p>
+        </form>
+        <div id="indicadoresPreview" class="formula-preview"></div>
+        <div id="indHistorial"></div>
+      </div>
       <div class="section-toolbar no-print">
+        <select id="reportEquipo"><option value="">Todos los equipos</option></select>
+        <input type="date" id="reportDesde" aria-label="Desde">
+        <input type="date" id="reportHasta" aria-label="Hasta">
         <button class="btn btn-secondary" id="btnImprimir">
           <span data-icon="printer" data-icon-size="18"></span>
           Imprimir reporte
         </button>
+        <button class="btn btn-secondary" id="btnExportarExcel">Exportar Excel (CSV)</button>
         <p class="print-hint no-print">Para un reporte limpio, en la ventana de impresión desactiva <strong>Encabezados y pies de página</strong>.</p>
       </div>
       <div id="reportesContainer" class="reportes-content"></div>
     </section>
 
-    <!-- BENEFICIOS -->
-    <section class="section" id="section-beneficios">
+    <!-- CRITICIDAD Y RIESGO -->
+    <section class="section" id="section-criticidad">
       <div class="beneficios-grid fade-in">
         <div class="beneficio-card">
           <div class="beneficio-icon-wrap">
@@ -247,25 +302,66 @@
           <p>Ayuda a identificar equipos críticos y fuera de servicio para tomar decisiones que garanticen la atención al paciente.</p>
         </div>
       </div>
+      <div class="card ge-panel">
+        <h3 class="card-title-inline">Índice de Gestión del Equipo (GE)</h3>
+        <p>GE = Función + Riesgo + Mantenimiento requerido. El resultado se mantiene separado de la criticidad clínica.</p>
+        <form id="formGE" class="form-grid">
+          <select id="geEquipo" required><option value="">Seleccionar equipo...</option></select>
+          <select id="geFuncion" required><option value="">Función...</option></select>
+          <select id="geRiesgo" required><option value="">Riesgo...</option></select>
+          <select id="geMantenimiento" required><option value="">Mantenimiento...</option></select>
+          <textarea id="geJustificacion" placeholder="Justificación de la evaluación"></textarea>
+          <button class="btn btn-primary" type="submit">Calcular y guardar GE</button>
+        </form>
+        <div id="geResultado" class="ge-score" style="display:none"></div>
+        <div id="geLista"></div>
+      </div>
+    </section>
+
+    <section class="section" id="section-reportar">
+      <div class="card formula-card">
+        <h3 class="card-title-inline">Reportar una falla observada</h3>
+        <p>Si la pantalla parpadea, el equipo hace un ruido nuevo o deja de responder, regístrelo aquí. El aviso queda pendiente hasta que el personal técnico lo revise. No cuenta como falla confirmada hasta esa validación.</p>
+        <form id="formAviso" class="form-grid">
+          <label>Equipo biomédico<select id="avisoEquipo" required><option value="">Seleccionar equipo...</option></select></label>
+          <label>Código del equipo<input id="avisoCodigo" readonly></label>
+          <label>Área o servicio<input id="avisoArea" required placeholder="Ejemplo: Enfermería"></label>
+          <label>Fecha y hora<input type="datetime-local" id="avisoFecha" required></label>
+          <label>Urgencia<select id="avisoUrgencia" required><option value="">Seleccionar...</option><option value="baja">Baja</option><option value="media">Media</option><option value="alta">Alta</option><option value="crítica">Crítica</option></select></label>
+          <label>Qué está pasando<textarea id="avisoDescripcion" required minlength="8" placeholder="Ejemplo: la pantalla del monitor comenzó a parpadear durante su uso"></textarea></label>
+          <label>Observaciones<textarea id="avisoNotas" placeholder="Opcional"></textarea></label>
+          <button class="btn btn-primary" type="submit">Enviar reporte</button>
+        </form>
+        <div id="avisoResultado" class="ge-score" style="display:none"></div>
+        <h4>Mis reportes</h4>
+        <div id="avisoLista"></div>
+        <div id="avisoGestion" data-permission="reportes.gestionar"></div>
+      </div>
+    </section>
+
+    <!-- USUARIOS -->
+    <section class="section" id="section-usuarios">
+      <div class="section-toolbar"><div><h3 class="card-title-inline">Administración de usuarios</h3><p class="print-hint">Solo disponible para Responsable de gestión técnica.</p></div><button class="btn btn-primary" id="btnNuevoUsuario">Nuevo usuario</button></div>
+      <div class="table-container"><table class="data-table"><thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th>Acciones</th></tr></thead><tbody id="usuariosBody"></tbody></table></div>
     </section>
 
   </main>
 
   <nav class="bottom-nav" id="bottomNav">
-    <button class="bottom-nav-item active" data-section="dashboard">
+    <button class="bottom-nav-item active" data-section="dashboard" data-permission="inventario.ver">
       <span data-icon="dashboard" data-icon-size="22"></span><small>Inicio</small>
     </button>
-    <button class="bottom-nav-item" data-section="inventario">
+    <button class="bottom-nav-item" data-section="inventario" data-permission="inventario.ver">
       <span data-icon="inventory" data-icon-size="22"></span><small>Inventario</small>
     </button>
-    <button class="bottom-nav-item" data-section="mantenimientos">
+    <button class="bottom-nav-item" data-section="mantenimientos" data-permission="mantenimiento.ver">
       <span data-icon="wrench" data-icon-size="22"></span><small>Mant.</small>
     </button>
-    <button class="bottom-nav-item" data-section="historial">
-      <span data-icon="clipboard" data-icon-size="22"></span><small>Historial</small>
-    </button>
-    <button class="bottom-nav-item" data-section="reportes">
+    <button class="bottom-nav-item" data-section="reportes" data-permission="reportes.ver">
       <span data-icon="chart" data-icon-size="22"></span><small>Reportes</small>
+    </button>
+    <button class="bottom-nav-item" data-section="reportar" data-permission="falla.reportar">
+      <span data-icon="alertCircle" data-icon-size="22"></span><small>Aviso</small>
     </button>
   </nav>
 
