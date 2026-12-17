@@ -137,6 +137,22 @@ app.patch('/api/reportes-falla/:id',auth,permit('reportes.gestionar'),(req,res)=
 app.use('/api',(err,req,res,next)=>{console.error(err);res.status(500).json({error:'Error interno del servidor'});});
 app.get('*',(req,res)=>res.sendFile(path.join(__dirname,'..','public','index.html')));
 function ensureDemoUsers(){const file=path.join(__dirname,'demo-credentials.local.json');let a;if(fs.existsSync(file)){a=JSON.parse(fs.readFileSync(file,'utf8'));}else{a=[['Ingrid','Cruz Soruco','gestion.demo',crypto.randomBytes(12).toString('base64url'),'gestion'],['Luis','Herrera','tecnico.demo',crypto.randomBytes(12).toString('base64url'),'tecnico'],['Maria','Gomez','supervisor.demo',crypto.randomBytes(12).toString('base64url'),'supervisor']];fs.writeFileSync(file,JSON.stringify(a,null,2),'utf8');}const i=db.prepare('INSERT OR IGNORE INTO usuarios(nombre,apellidos,username,password_hash,rol_id) VALUES(?,?,?,?,(SELECT id FROM roles WHERE nombre=?))');a.forEach(x=>i.run(x[0],x[1],x[2],hashPassword(x[3]),x[4]));const nursePass='Enfermeria2026';const nurse=db.prepare('SELECT id FROM usuarios WHERE username=?').get('enfermeria');if(!nurse){db.prepare('INSERT INTO usuarios(nombre,apellidos,username,password_hash,rol_id) VALUES(?,?,?,?,(SELECT id FROM roles WHERE nombre=?))').run('Ana','Quispe','enfermeria',hashPassword(nursePass),'enfermeria');}else{db.prepare('UPDATE usuarios SET password_hash=?,rol_id=(SELECT id FROM roles WHERE nombre=?),activo=1 WHERE username=?').run(hashPassword(nursePass),'enfermeria','enfermeria');}}
+function ensureDemoCredentials(){
+  const credentials=[
+    ['Ingrid','Cruz Soruco','gestion.demo','GestionBio#2026!','gestion'],
+    ['Luis','Herrera','tecnico.demo','TecnicoBio#2026!','tecnico'],
+    ['Maria','Gomez','supervisor.demo','SupervisorBio#2026!','supervisor'],
+    ['Ana','Quispe','enfermeria','Enfermeria2026','enfermeria']
+  ];
+  const find=db.prepare('SELECT id FROM usuarios WHERE username=?');
+  const update=db.prepare('UPDATE usuarios SET password_hash=?,rol_id=(SELECT id FROM roles WHERE nombre=?),activo=1,actualizado_en=? WHERE username=?');
+  const insert=db.prepare('INSERT INTO usuarios(nombre,apellidos,username,password_hash,rol_id,activo) VALUES(?,?,?,?,(SELECT id FROM roles WHERE nombre=?),1)');
+  for(const [nombre,apellidos,username,password,rol] of credentials){
+    if(find.get(username)) update.run(hashPassword(password),rol,now(),username);
+    else insert.run(nombre,apellidos,username,hashPassword(password),rol);
+  }
+}
 ensureDemoUsers();
+ensureDemoCredentials();
 app.listen(PORT,'0.0.0.0',()=>{console.log(`BioImage Gestión iniciado en http://localhost:${PORT}`);console.log(`Acceso en red: http://${localIP()}:${PORT}`);});
 function localIP(){for(const xs of Object.values(os.networkInterfaces()))for(const x of xs)if(x.family==='IPv4'&&!x.internal)return x.address;return'localhost';}
